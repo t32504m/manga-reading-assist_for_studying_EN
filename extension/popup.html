@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  body {
+    width: 316px; margin: 0; padding: 14px;
+    background: #1f2530; color: #e8eaed;
+    font-family: system-ui, sans-serif; font-size: 13px;
+  }
+  h1 { font-size: 14px; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
+  .row { display: flex; gap: 6px; margin-bottom: 8px; }
+  button {
+    flex: 1; padding: 7px 6px; border: 0; border-radius: 6px;
+    background: #e8762d; color: #fff; font-size: 12px; cursor: pointer;
+  }
+  button.secondary { background: #3a4254; }
+  button.accent { background: #2d5a88; }
+  button.danger { background: #7f3232; }
+  button.mini { flex: 0 0 auto; padding: 4px 8px; font-size: 11px; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .kbd { color: rgba(255,255,255,.72); font-size: 10px; }
+  hr { border: 0; border-top: 1px solid #3a4254; margin: 10px 0; }
+  label { display: block; color: #9aa3b2; margin-bottom: 4px; font-size: 12px; }
+  input, select {
+    width: 100%; box-sizing: border-box; padding: 6px 8px;
+    border: 1px solid #3a4254; border-radius: 6px;
+    background: #161b24; color: #e8eaed; font-size: 12px;
+  }
+  .section { margin-top: 10px; }
+  #status { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: #888; flex-shrink: 0; }
+  #dot.ok { background: #3ecf6a; }
+  #dot.ng { background: #e74c3c; }
+  #dot.loading { background: #f1c40f; animation: mra-pulse 1.1s infinite ease-in-out; }
+  @keyframes mra-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.85); }
+  }
+  #statusText { color: #9aa3b2; font-size: 11px; flex: 1; min-width: 110px; }
+  .check-label { display: flex; align-items: center; gap: 6px; cursor: pointer; color: #c8d0dc; margin-top: 6px; font-size: 12px; }
+  .check-label input { width: auto; margin: 0; }
+  details summary { cursor: pointer; color: #9aa3b2; font-size: 12px; user-select: none; }
+</style>
+</head>
+<body>
+  <h1>
+    <span>Manga Reading Assistant</span>
+    <button id="open_options" class="mini secondary" title="LLM・翻訳モデル・詳細設定を開く">⚙ 設定</button>
+  </h1>
+
+  <div class="row">
+    <button id="analyze">解析 <span class="kbd">Alt+Q</span></button>
+    <button id="select_region" class="secondary">範囲選択 <span class="kbd">Alt+S</span></button>
+    <button id="clear" class="secondary" style="flex:0.65">消去 <span class="kbd">Alt+W</span></button>
+  </div>
+
+  <div class="row">
+    <button id="open_dict" class="secondary" title="英単語辞書・派生語ツリーを開く">📖 辞書・ツリー</button>
+    <button id="open_saved" class="accent" title="保存した単語・フレーズ一覧を開く">★ 保存 (<span id="saved_count">0</span>)</button>
+  </div>
+
+  <div id="status">
+    <span id="dot"></span>
+    <span id="statusText">確認中...</span>
+    <button id="start_server" class="mini secondary" style="display:none" title="Native Messaging でバックエンドを起動">起動</button>
+    <button id="stop_server" class="mini danger" style="display:none" title="サーバーを停止してVRAMを解放">停止</button>
+    <button id="recheck" class="mini secondary">再確認</button>
+  </div>
+
+  <details id="log_details" style="margin-top:6px">
+    <summary style="font-size:11px;color:#9aa3b2">サーバーログを見る</summary>
+    <div style="display:flex;gap:6px;margin:6px 0 4px">
+      <button id="refresh_logs" class="mini secondary" type="button">更新</button>
+      <button id="copy_logs" class="mini secondary" type="button">コピー</button>
+      <span id="log_meta" style="margin-left:auto;font-size:10px;color:#7e8a9c;align-self:center"></span>
+    </div>
+    <pre id="log_view" style="margin:0;padding:6px;max-height:160px;overflow:auto;background:#11151d;border:1px solid #303848;border-radius:5px;font-size:10px;line-height:1.4;color:#c8d0dc;white-space:pre-wrap;word-break:break-all">（開くとログを読み込みます）</pre>
+  </details>
+
+  <hr>
+
+  <div class="section">
+    <label for="min_level">表示する語彙レベル (下限)</label>
+    <select id="min_level">
+      <option value="ALL">すべて表示 (ALL)</option>
+      <option value="A1">A1 以上</option>
+      <option value="A2">A2 以上</option>
+      <option value="B1" selected>B1 以上 (標準)</option>
+      <option value="B2">B2 以上</option>
+      <option value="C1">C1 以上</option>
+      <option value="C2">C2 のみ</option>
+    </select>
+  </div>
+
+  <div class="section">
+    <label for="idle_timeout">サーバーのアイドル自動終了 (VRAM解放)</label>
+    <select id="idle_timeout">
+      <option value="5">5 分後に自動終了</option>
+      <option value="10" selected>10 分後に自動終了 (標準)</option>
+      <option value="20">20 分後に自動終了</option>
+      <option value="30">30 分後に自動終了</option>
+      <option value="60">60 分後に自動終了</option>
+      <option value="0">無効 (手動停止のみ)</option>
+    </select>
+  </div>
+
+  <div class="section">
+    <label class="check-label">
+      <input type="checkbox" id="auto_clear" checked>
+      ページめくり時に古い枠を自動消去 (Alt+W 不要)
+    </label>
+    <label class="check-label" style="margin-left:18px;font-size:11px;color:#9aa3b2">
+      <input type="checkbox" id="auto_reanalyze">
+      消去後 0.6 秒で自動再解析する (任意)
+    </label>
+  </div>
+
+  <hr>
+
+  <details>
+    <summary>検出・接続の詳細設定</summary>
+    <div class="section">
+      <label>検出モード <span style="font-size:10px">(Alt+D で切替)</span></label>
+      <div style="display:flex;gap:12px;margin-top:4px">
+        <label style="cursor:pointer;display:flex;align-items:center;gap:4px"><input type="radio" name="mode" value="bubble" id="mode_bubble" style="width:auto;margin:0" checked> 吹き出しのみ</label>
+        <label style="cursor:pointer;display:flex;align-items:center;gap:4px"><input type="radio" name="mode" value="text" id="mode_text" style="width:auto;margin:0"> 全テキスト</label>
+      </div>
+      <div style="font-size:10px;color:#7e8a9c;margin-top:3px">枠外文字・ナレーションまで拾う場合は「全テキスト」に切替</div>
+    </div>
+
+    <div class="section">
+      <label for="overlay_theme">検出枠の色・スタイル</label>
+      <select id="overlay_theme">
+        <option value="orange">オレンジ（クラシック・既定）</option>
+        <option value="mode_auto">モード別（吹き出し=橙 / 全テキスト=青）</option>
+        <option value="blue">ブルー（水色）</option>
+        <option value="green">エメラルド（緑）</option>
+        <option value="subtle_dotted">目立たない点線・無色</option>
+        <option value="ultra_minimal">極薄点線（ホバー時のみ強調）</option>
+      </select>
+    </div>
+
+    <div class="section">
+      <label style="display:flex;justify-content:space-between;">
+        <span>しきい値 (Confidence)</span>
+        <span id="conf_val">0.35</span>
+      </label>
+      <input type="range" id="conf_thresh" min="0.1" max="1.0" step="0.05" value="0.35">
+    </div>
+
+    <div class="section">
+      <label for="url">バックエンドURL</label>
+      <input id="url" placeholder="http://127.0.0.1:8000" spellcheck="false">
+    </div>
+
+    <label class="check-label">
+      <input type="checkbox" id="show_basic_grammar">
+      基礎文法 (進行形・受動態・if等) も表示
+    </label>
+
+    <label class="check-label">
+      <input type="checkbox" id="debug">
+      デバッグ画像を表示 (検出の検証用)
+    </label>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>

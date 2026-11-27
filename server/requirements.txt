@@ -1,0 +1,24 @@
+# Manga Reading Assistant バックエンド依存パッケージ (Python 3.10〜3.12 推奨)
+# ※ GPU/CPU 別の PyTorch (torch / torchvision) と spaCy 英語モデル (en_core_web_sm) は
+#   setup.bat (server/setup_env.py) が環境を自動判別して導入します。
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.0
+pillow==10.4.0
+numpy>=1.26,<3
+requests>=2.31
+huggingface_hub>=0.25
+
+# 吹き出し・テキスト検出 (ONNX Runtime CPU + モデル変換用 Ultralytics)
+onnxruntime>=1.19
+onnx>=1.16
+ultralytics>=8.3
+
+# NLP・語彙頻度・オフライン辞書
+spacy>=3.7
+wordfreq>=3.1
+
+# OCR エンジン (Surya 0.10.0 + 互換 transformers 4.44.2 固定)
+surya-ocr==0.10.0
+transformers==4.44.2

@@ -1,0 +1,61 @@
+# Python
+server/venv/
+server/__pycache__/
+server/*.pyc
+*.pyc
+__pycache__/
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# モデルキャッシュ (Hugging Face)
+.cache/
+*.pt
+*.onnx
+
+# 自動ダウンロードされる辞書データ (server/data/phrasal_verbs.tsv はリポジトリに含む)
+server/data/ejdict.tsv
+
+# 外部ソースコード (リポジトリに含めない)
+EJDict-master/
+tesseract-main/
+
+# テスト用画像 (著作物) と診断スクリプト
+テスト画像漫画.jpg
+2026-06-15*.jpg
+test_images/
+server/_diag.py
+server/_diag_out/
+server/eval/ocr_cache.json
+
+# 統合辞書データ・原データ・ローカルLLMモデル・バイナリ・ログ
+server/data/dict.sqlite
+server/dict_sources/
+server/models/
+server/bin/
+server/server.log
+server/server.pid
+server/.launcher.lock
+server/com.manga_assistant.launcher.json
+server/config.json
+server/config.json.tmp
+*.gguf
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 環境変数
+.env
+.env.local

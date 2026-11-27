@@ -1,0 +1,23 @@
+{
+  "idle_timeout_min": 10,
+  "llm": {
+    "provider": "ollama",
+    "ollama_url": "http://127.0.0.1:11434",
+    "ollama_autostart": true,
+    "ollama_keep_alive": "2m",
+    "ask_model": "",
+    "vlm_model": "",
+    "openai_base_url": "https://api.openai.com/v1",
+    "openai_api_key": "",
+    "openai_ask_model": "gpt-4o-mini",
+    "openai_vlm_model": "gpt-4o-mini"
+  },
+  "translator": {
+    "provider": "plamo_local",
+    "plamo_model_path": "",
+    "llama_server_bin": "",
+    "llama_server_url": "http://127.0.0.1:8081",
+    "llama_autostart": true,
+    "llm_model": ""
+  }
+}

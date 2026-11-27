@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "Manga Reading Assistant",
+  "version": "0.5.0",
+  "description": "英語漫画の吹き出しを検出し、単語・表現・文法解説・翻訳を支援する英語多読拡張機能",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["activeTab", "scripting", "storage", "nativeMessaging"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Manga Reading Assistant",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "analyze-page": {
+      "suggested_key": {
+        "default": "Alt+Q"
+      },
+      "description": "現在の画面を解析して吹き出しを検出"
+    },
+    "clear-overlay": {
+      "suggested_key": {
+        "default": "Alt+W"
+      },
+      "description": "オーバーレイを消す"
+    },
+    "toggle-mode": {
+      "suggested_key": {
+        "default": "Alt+D"
+      },
+      "description": "検出モード(吹き出し/テキスト)を切り替える"
+    },
+    "select-region": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "ドラッグで任意の範囲を選択して解析"
+    }
+  }
+}

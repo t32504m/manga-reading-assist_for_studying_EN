@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>設定 — Manga Reading Assistant</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #161b24;
+    --card: #1f2530;
+    --panel: #181e29;
+    --border: #3a4254;
+    --border-subtle: #2b3343;
+    --text: #e8eaed;
+    --text-sub: #c0c8d8;
+    --text-muted: #9aa3b2;
+    --text-dim: #6b7584;
+    --accent: #e8762d;
+    --accent-hover: #f2843d;
+    --blue: #2d5a88;
+    --ok: #3ecf6a;
+    --warn: #f1c40f;
+    --danger: #e74c3c;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .container {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 24px 20px 84px;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+
+  .title-wrap h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .title-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+  }
+
+  .subtitle {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .subpanel {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .field { margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+
+  label {
+    display: block;
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 600;
+    margin-bottom: 5px;
+  }
+
+  .hint {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 4px;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="url"],
+  select {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #141922;
+    color: var(--text);
+    font-size: 13px;
+  }
+
+  input:focus, select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .row > .grow { flex: 1 1 220px; min-width: 0; }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+
+  button {
+    padding: 7px 12px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { opacity: 0.5; cursor: default; filter: none; }
+  button.secondary { background: #3a4254; color: var(--text); }
+  button.blue { background: var(--blue); }
+  button.preset {
+    padding: 4px 10px;
+    background: #283142;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-sub);
+  }
+
+  .check-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--text-sub);
+    cursor: pointer;
+    margin: 6px 0;
+  }
+  .check-label input { width: auto; margin: 0; }
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #888;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .dot.ok { background: var(--ok); }
+  .dot.ng { background: var(--danger); }
+  .dot.loading { background: var(--warn); }
+
+  .badges {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: #141922;
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+  }
+  .badge.ok {
+    border-color: rgba(62, 207, 106, 0.4);
+    color: #9be7b5;
+  }
+  .badge.warn {
+    border-color: rgba(241, 196, 15, 0.4);
+    color: #f7dc6f;
+  }
+  .badge.err {
+    border-color: rgba(231, 76, 60, 0.45);
+    color: #f5a69e;
+  }
+
+  .result-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    background: #141922;
+    border: 1px solid var(--border-subtle);
+    display: none;
+  }
+  .result-box.show { display: block; }
+  .result-box.ok { border-color: rgba(62, 207, 106, 0.45); color: #bfe3c8; }
+  .result-box.err { border-color: rgba(231, 76, 60, 0.45); color: #f5a69e; }
+  .result-box.warn { border-color: rgba(241, 196, 15, 0.45); color: #f7dc6f; }
+
+  .save-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(22, 27, 36, 0.96);
+    border-top: 1px solid var(--border);
+    padding: 12px 20px;
+    backdrop-filter: blur(8px);
+    z-index: 20;
+  }
+
+  .save-bar-inner {
+    max-width: 820px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  #save_status {
+    font-size: 12px;
+    color: var(--text-muted);
+    flex: 1 1 260px;
+  }
+  #save_status.ok { color: #9be7b5; }
+  #save_status.warn { color: #f7dc6f; }
+  #save_status.err { color: #f5a69e; }
+
+  details summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 12px;
+    user-select: none;
+  }
+
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="title-wrap">
+      <h1><span class="title-dot"></span>Manga Reading Assistant 設定</h1>
+      <p class="subtitle">LLM (質問・VLM OCR)・翻訳エンジン・サーバー動作・配布環境ステータス</p>
+    </div>
+    <div class="row">
+      <button id="btn_open_dict" class="secondary" type="button">📖 辞書・ツリー</button>
+      <button id="btn_open_saved" class="secondary" type="button">★ 保存済み表現</button>
+    </div>
+  </header>
+
+  <!-- 1. サーバー接続・導入状況 -->
+  <section class="card">
+    <h2>
+      <span>1. ローカルサーバー接続・導入ステータス</span>
+      <span id="srv_state_badge" class="badge">確認中...</span>
+    </h2>
+    <div class="field">
+      <label for="backend_url">バックエンド URL</label>
+      <div class="row">
+        <input id="backend_url" class="grow" type="url" placeholder="http://127.0.0.1:8000" spellcheck="false">
+        <button id="btn_reconnect" class="secondary" type="button">再接続</button>
+        <button id="btn_start_server" class="blue" type="button" hidden>サーバー起動</button>
+      </div>
+    </div>
+    <div class="row" style="gap:8px">
+      <span id="srv_dot" class="dot"></span>
+      <span id="srv_status_text" style="font-size:12px;color:var(--text-muted)">接続確認中...</span>
+    </div>
+    <div id="asset_badges" class="badges"></div>
+  </section>
+
+  <!-- 2. 質問 (Q&A) & VLM OCR の LLM 設定 -->
+  <section class="card">
+    <h2><span>2. 質問 (Q&amp;A) ・ VLM 文字認識 (LLM)</span></h2>
+    <details class="subpanel" style="margin-top:0;margin-bottom:12px">
+      <summary style="font-weight:600;color:#9cc0ff">初めて LLM を使う方へ（Ollama / 外部 API の導入手順）</summary>
+      <div style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.65">
+        <div><strong>方法 A: Ollama（無料・完全ローカル・PC内で完結）</strong></div>
+        <div>1. <a href="https://ollama.com/" target="_blank" rel="noopener" style="color:#9cc0ff">Ollama 公式サイト</a> またはコマンドで導入し、使いたいモデルを 1 つ取得します:</div>
+        <div class="row" style="margin:5px 0 8px">
+          <code style="background:#10141c;padding:4px 8px;border-radius:4px;font-size:11px">winget install Ollama.Ollama</code>
+          <button type="button" class="preset" data-copy-cmd="winget install Ollama.Ollama">コピー</button>
+          <code style="background:#10141c;padding:4px 8px;border-radius:4px;font-size:11px">ollama pull gemma4:e4b</code>
+          <button type="button" class="preset" data-copy-cmd="ollama pull gemma4:e4b">コピー</button>
+        </div>
+        <div>2. 下の「モデル一覧を取得」を押すと、PC に導入済みの全 Ollama モデルから質問用・VLM 用・翻訳用を自由に選べます（手入力も可）。</div>
+        <div style="margin-top:8px"><strong>方法 B: 外部 API（Google Gemini / OpenAI / Anthropic Claude / Groq / DeepSeek 等）</strong></div>
+        <div>下の「LLM プロバイダ」で <strong>OpenAI 互換 API</strong> を選び、プリセットをクリック → API キーと使いたいモデル名を入力 →「接続テスト」→「設定を保存」で利用できます（Gemini / Groq 等は無料枠でも利用可能）。</div>
+      </div>
+    </details>
+    <div class="field">
+      <label for="llm_provider">LLM プロバイダ</label>
+      <select id="llm_provider">
+        <option value="ollama">Ollama (ローカル LLM)</option>
+        <option value="openai_compat">OpenAI 互換 API (OpenAI / Gemini / LM Studio / OpenRouter 等)</option>
+        <option value="disabled">無効 (オフライン辞書・NLP のみ使用)</option>
+      </select>
+    </div>
+
+    <!-- Ollama パネル -->
+    <div id="llm_ollama_panel" class="subpanel">
+      <div class="field">
+        <label for="ollama_url">Ollama URL</label>
+        <div class="row">
+          <input id="ollama_url" class="grow" type="url" placeholder="http://127.0.0.1:11434" spellcheck="false">
+          <button id="btn_fetch_ollama" class="secondary" type="button">モデル一覧を取得</button>
+        </div>
+        <div id="ollama_models_status" class="hint">取得ボタンを押すと Ollama に導入済みのモデルから選べます。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="ollama_ask_select">質問用モデル (Q&amp;A)</label>
+          <select id="ollama_ask_select">
+            <option value="">自動選択 (gemma4 &gt; gemma3 &gt; qwen3.5)</option>
+            <option value="__custom__">手入力で指定...</option>
+          </select>
+          <input id="ollama_ask_custom" type="text" placeholder="例: gemma4:e4b" spellcheck="false" style="margin-top:6px" hidden>
+        </div>
+
+        <div class="field">
+          <label for="ollama_vlm_select">VLM OCR 用モデル (🤖 VLM)</label>
+          <select id="ollama_vlm_select">
+            <option value="">自動選択 (視覚対応モデル: gemma4 / gemma3)</option>
+            <option value="__custom__">手入力で指定...</option>
+          </select>
+          <input id="ollama_vlm_custom" type="text" placeholder="例: gemma3:4b-it-qat" spellcheck="false" style="margin-top:6px" hidden>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:4px">
+        <div class="field">
+          <label for="ollama_keep_alive">VRAM 保持時間 (keep_alive)</label>
+          <select id="ollama_keep_alive">
+            <option value="2m">2 分 (標準・自動解放)</option>
+            <option value="5m">5 分</option>
+            <option value="10m">10 分</option>
+            <option value="0">0 (回答直後に解放)</option>
+          </select>
+        </div>
+        <div class="field" style="display:flex;align-items:flex-end;padding-bottom:6px">
+          <label class="check-label" style="margin:0">
+            <input id="ollama_autostart" type="checkbox" checked>
+            Ollama 未起動時に ollama serve を自動起動
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- OpenAI 互換 API パネル -->
+    <div id="llm_openai_panel" class="subpanel" hidden>
+      <div class="field">
+        <label>クイックプリセット</label>
+        <div class="row">
+          <button class="preset" type="button" data-preset="openai">OpenAI</button>
+          <button class="preset" type="button" data-preset="gemini">Google Gemini</button>
+          <button class="preset" type="button" data-preset="anthropic">Anthropic Claude</button>
+          <button class="preset" type="button" data-preset="groq">Groq</button>
+          <button class="preset" type="button" data-preset="deepseek">DeepSeek</button>
+          <button class="preset" type="button" data-preset="openrouter">OpenRouter</button>
+          <button class="preset" type="button" data-preset="lmstudio">LM Studio (ローカル)</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="openai_base_url">ベース URL</label>
+        <div class="row">
+          <input id="openai_base_url" class="grow" type="url" placeholder="https://api.openai.com/v1" spellcheck="false">
+          <button id="btn_fetch_openai" class="secondary" type="button">モデル一覧を取得</button>
+        </div>
+        <div id="openai_models_status" class="hint">OpenAI 互換の /models エンドポイントから候補を取得します。</div>
+      </div>
+
+      <div class="field">
+        <label for="openai_api_key">
+          API キー
+          <span id="api_key_badge" class="badge" style="margin-left:6px;vertical-align:middle">未設定</span>
+        </label>
+        <input id="openai_api_key" type="password" placeholder="新しく設定・変更する場合のみ入力 (空欄のままなら保存済みキーを維持)" autocomplete="off">
+        <label id="clear_key_wrap" class="check-label" hidden>
+          <input id="clear_api_key" type="checkbox">
+          保存済みの API キーを消去する
+        </label>
+        <div class="hint">※ API キーはローカルの <code>server/config.json</code> のみに保存され、外部や応答APIへ平文返却されません。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field">
+          <label for="openai_ask_model">質問用モデル</label>
+          <input id="openai_ask_model" type="text" list="openai_models_list" placeholder="gpt-4o-mini" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="openai_vlm_model">VLM OCR 用モデル (画像認識対応)</label>
+          <input id="openai_vlm_model" type="text" list="openai_models_list" placeholder="gpt-4o-mini" spellcheck="false">
+        </div>
+      </div>
+      <datalist id="openai_models_list"></datalist>
+    </div>
+
+    <div id="llm_test_row" class="row" style="margin-top:12px">
+      <button id="btn_test_llm" class="blue" type="button">接続テスト</button>
+      <span class="hint" style="margin:0">保存前でも現在の入力値で疎通確認できます。</span>
+    </div>
+    <div id="llm_test_result" class="result-box"></div>
+  </section>
+
+  <!-- 3. 翻訳エンジン設定 -->
+  <section class="card">
+    <h2><span>3. 全文翻訳エンジン</span></h2>
+    <div class="field">
+      <label for="translator_provider">翻訳プロバイダ</label>
+      <select id="translator_provider">
+        <option value="plamo_local">PLaMo 3 ローカル (既定・高速・オフライン)</option>
+        <option value="ollama">Ollama (ローカル LLM で翻訳)</option>
+        <option value="openai_compat">OpenAI 互換 API で翻訳</option>
+      </select>
+    </div>
+
+    <div id="tr_plamo_panel" class="subpanel">
+      <div id="tr_plamo_notice" class="hint" style="margin-top:0">
+        初回翻訳時にローカルの <code>llama-server</code> と PLaMo 3 0.8B GGUF を自動起動します。
+      </div>
+      <details style="margin-top:8px">
+        <summary>PLaMo ローカルサーバー詳細設定 (通常は変更不要)</summary>
+        <div class="grid-2" style="margin-top:10px">
+          <div class="field">
+            <label for="llama_server_url">llama-server URL</label>
+            <input id="llama_server_url" type="url" placeholder="http://127.0.0.1:8081" spellcheck="false">
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;padding-bottom:6px">
+            <label class="check-label" style="margin:0">
+              <input id="llama_autostart" type="checkbox" checked>
+              llama-server を自動起動する
+            </label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="plamo_model_path">GGUF モデルパス (空欄で自動検出)</label>
+          <input id="plamo_model_path" type="text" placeholder="server/models/plamo-3-translate-0.8b-Q4_K_M.gguf" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="llama_server_bin">llama-server 実行ファイルパス (空欄で自動検出)</label>
+          <input id="llama_server_bin" type="text" placeholder="server/bin/llama.cpp/llama-server.exe" spellcheck="false">
+        </div>
+      </details>
+    </div>
+
+    <div id="tr_ollama_panel" class="subpanel" hidden>
+      <div class="field">
+        <label for="tr_ollama_select">翻訳用 Ollama モデル</label>
+        <select id="tr_ollama_select">
+          <option value="">質問用モデルと同じ (自動)</option>
+          <option value="__custom__">手入力で指定...</option>
+        </select>
+        <input id="tr_ollama_custom" type="text" placeholder="例: gemma4:e4b" spellcheck="false" style="margin-top:6px" hidden>
+        <div class="hint">※ Ollama の接続先 URL は「2. LLM 設定」の設定を共有します。</div>
+      </div>
+    </div>
+
+    <div id="tr_openai_panel" class="subpanel" hidden>
+      <div class="field">
+        <label for="tr_openai_model">翻訳用モデル名</label>
+        <input id="tr_openai_model" type="text" list="openai_models_list" placeholder="空欄 = 上の質問用モデルを使用" spellcheck="false">
+        <div class="hint">※ ベース URL と API キーは「2. LLM 設定」の設定を共有します。PLaMo GGUF 未導入でも利用できます。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 動作・表示設定 -->
+  <section class="card">
+    <h2><span>4. 動作・表示設定</span></h2>
+    <div class="grid-2">
+      <div class="field">
+        <label for="idle_timeout">サーバーのアイドル自動終了 (VRAM 解放)</label>
+        <select id="idle_timeout">
+          <option value="5">5 分後に自動終了</option>
+          <option value="10">10 分後に自動終了 (標準)</option>
+          <option value="20">20 分後に自動終了</option>
+          <option value="30">30 分後に自動終了</option>
+          <option value="60">60 分後に自動終了</option>
+          <option value="0">無効 (手動停止のみ)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="min_level">表示する語彙レベル (下限)</label>
+        <select id="min_level">
+          <option value="ALL">すべて表示 (ALL)</option>
+          <option value="A1">A1 以上</option>
+          <option value="A2">A2 以上</option>
+          <option value="B1">B1 以上 (標準)</option>
+          <option value="B2">B2 以上</option>
+          <option value="C1">C1 以上</option>
+          <option value="C2">C2 のみ</option>
+        </select>
+      </div>
+    </div>
+    <label class="check-label">
+      <input id="show_basic_grammar" type="checkbox">
+      基礎文法 (進行形・受動態・if 等) も表示する
+    </label>
+    <label class="check-label">
+      <input id="auto_clear" type="checkbox" checked>
+      ページめくり時に古い枠を自動消去する
+    </label>
+    <label class="check-label" style="margin-left:20px;font-size:12px;color:var(--text-muted)">
+      <input id="auto_reanalyze" type="checkbox">
+      自動消去後 0.6 秒で自動再解析する (任意)
+    </label>
+
+    <div class="field" style="margin-top:14px">
+      <label for="overlay_theme">検出枠の色・スタイル</label>
+      <div class="grid-2" style="align-items:center">
+        <div>
+          <select id="overlay_theme">
+            <option value="orange">オレンジ（クラシック・既定）</option>
+            <option value="mode_auto">モード別カラー（吹き出し=オレンジ / 全テキスト=水色）</option>
+            <option value="blue">ブルー（水色）</option>
+            <option value="green">エメラルド（緑）</option>
+            <option value="subtle_dotted">目立たない点線・無色（グレー破線・塗りなし）</option>
+            <option value="ultra_minimal">極薄点線（ホバー時のみ強調）</option>
+          </select>
+        </div>
+        <div id="overlay_theme_preview" style="display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:8px;border:1px solid var(--border-subtle);background:#141922">
+          <div style="flex:1;padding:6px 8px;border-radius:6px;background:#f7f7f7;color:#111;font-size:11px;text-align:center">
+            <span data-preview-box style="display:inline-block;padding:2px 8px;border-radius:5px">白コマ例</span>
+          </div>
+          <div style="flex:1;padding:6px 8px;border-radius:6px;background:#1a1a1a;color:#eee;font-size:11px;text-align:center">
+            <span data-preview-box style="display:inline-block;padding:2px 8px;border-radius:5px">黒コマ例</span>
+          </div>
+        </div>
+      </div>
+      <div class="hint">ページ上に検出枠を表示したまま変更しても即座に反映されます（漫画の絵を邪魔したくない場合は点線・無色がおすすめです）。</div>
+    </div>
+  </section>
+</div>
+
+<div class="save-bar">
+  <div class="save-bar-inner">
+    <span id="save_status">設定を確認・編集して「設定を保存」を押してください。</span>
+    <div class="row">
+      <button id="btn_reset_defaults" class="secondary" type="button">初期値に戻す</button>
+      <button id="btn_save" type="button">設定を保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="options.js"></script>
+</body>
+</html>

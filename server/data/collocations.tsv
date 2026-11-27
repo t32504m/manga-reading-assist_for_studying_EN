@@ -1,0 +1,213 @@
+# 精選英語コロケーション辞書 (spaCy 依存ペア照合用)
+# 形式: pattern_type<TAB>head_lemma<TAB>child_lemma<TAB>display<TAB>ja
+# pattern_type:
+#   VO   : VERB (head) + dobj NOUN (child)
+#   AN   : NOUN (head) + amod ADJ (child)
+#   AV   : VERB/ADJ (head) + advmod ADV (child)
+#   VN_P : VERB (head) + prep + pobj NOUN (child)  ※ head_lemma="verb prep", child_lemma="noun"
+
+# --- VO: 動詞 + 目的語 ---
+VO	risk	life	risk one's life	命を懸ける
+VO	save	life	save a life	命を救う
+VO	lose	life	lose one's life	命を落とす
+VO	take	life	take a life	命を奪う
+VO	make	decision	make a decision	決定を下す
+VO	make	mistake	make a mistake	間違いを犯す
+VO	make	progress	make progress	進歩する
+VO	make	effort	make an effort	努力する
+VO	make	sense	make sense	筋が通る / 意味をなす
+VO	make	difference	make a difference	違いを生む / 影響を与える
+VO	make	excuse	make an excuse	言い訳をする
+VO	make	promise	make a promise	約束をする
+VO	make	deal	make a deal	取引をする
+VO	make	trouble	make trouble	問題を起こす
+VO	take	action	take action	行動を起こす
+VO	take	chance	take a chance	賭けに出る / 思い切ってやってみる
+VO	take	risk	take a risk	リスクを冒す
+VO	take	responsibility	take responsibility	責任を取る
+VO	take	advantage	take advantage	利用する / つけ込む
+VO	take	time	take time	時間をかける
+VO	take	breath	take a breath	息を吸う / 一息つく
+VO	take	look	take a look	ちょっと見る
+VO	take	care	take care	気をつける / 世話をする
+VO	take	place	take place	起こる / 開催される
+VO	take	effect	take effect	効力を発揮する
+VO	take	part	take part	参加する
+VO	take	control	take control	支配権を握る / 制御する
+VO	pay	attention	pay attention	注意を払う
+VO	pay	price	pay the price	代償を払う
+VO	pay	visit	pay a visit	訪問する
+VO	keep	promise	keep a promise	約束を守る
+VO	keep	secret	keep a secret	秘密を守る
+VO	keep	word	keep one's word	約束を守る
+VO	keep	eye	keep an eye on	目を離さない / 見張る
+VO	keep	mind	keep in mind	心に留めておく
+VO	keep	pace	keep pace	歩調を合わせる
+VO	keep	distance	keep one's distance	距離を置く
+VO	break	promise	break a promise	約束を破る
+VO	break	rule	break the rule	ルールを破る
+VO	break	law	break the law	法を犯す
+VO	break	record	break a record	記録を破る
+VO	break	silence	break the silence	沈黙を破る
+VO	break	heart	break one's heart	心を傷つける / 失恋させる
+VO	catch	breath	catch one's breath	息を整える / ハッとする
+VO	catch	eye	catch one's eye	目を引く
+VO	catch	cold	catch a cold	風邪を引く
+VO	catch	fire	catch fire	火がつく
+VO	catch	glimpse	catch a glimpse	ちらっと見る
+VO	lose	mind	lose one's mind	正気を失う
+VO	lose	temper	lose one's temper	かんしゃくを起こす / キレる
+VO	lose	control	lose control	制御を失う
+VO	lose	track	lose track	見失う / 分からなくなる
+VO	lose	sight	lose sight	見失う
+VO	lose	hope	lose hope	希望を失う
+VO	lose	touch	lose touch	連絡が途絶える
+VO	lose	balance	lose one's balance	バランスを崩す
+VO	hold	breath	hold one's breath	息を止める / 固唾を呑む
+VO	hold	grudge	hold a grudge	恨みを抱く
+VO	hold	back	hold back	抑える / ためらう
+VO	give	chance	give a chance	チャンスを与える
+VO	give	hand	give a hand	手を貸す
+VO	give	birth	give birth	出産する / 生み出す
+VO	give	way	give way	崩れる / 譲る
+VO	have	time	have time	時間がある
+VO	have	idea	have an idea	考えがある / 察しがつく
+VO	have	clue	have a clue	手がかりがある / 見当がつく
+VO	have	trouble	have trouble	苦労する / 困る
+VO	have	effect	have an effect	影響を及ぼす
+VO	have	choice	have a choice	選択肢がある
+VO	do	best	do one's best	全力を尽くす
+VO	do	favor	do a favor	頼みを聞く / 親切にする
+VO	do	damage	do damage	ダメージを与える
+VO	do	harm	do harm	害を与える
+VO	tell	truth	tell the truth	本当のことを言う
+VO	tell	lie	tell a lie	嘘をつく
+VO	tell	difference	tell the difference	違いを見分ける
+VO	meet	expectation	meet expectations	期待に応える
+VO	reach	conclusion	reach a conclusion	結論に達する
+VO	reach	agreement	reach an agreement	合意に達する
+VO	draw	attention	draw attention	注意を引く
+VO	draw	conclusion	draw a conclusion	結論を引き出す
+VO	solve	problem	solve a problem	問題を解決する
+VO	face	challenge	face a challenge	困難に直面する
+VO	face	reality	face reality	現実を直視する
+VO	cause	trouble	cause trouble	面倒を引き起こす
+VO	cause	damage	cause damage	損害を与える
+VO	raise	question	raise a question	疑問を提起する
+VO	play	role	play a role	役割を果たす
+VO	set	goal	set a goal	目標を設定する
+VO	set	trap	set a trap	罠を仕掛ける
+VO	set	fire	set fire	火をつける
+VO	commit	crime	commit a crime	罪を犯す
+VO	miss	opportunity	miss an opportunity	機会を逃す
+VO	seize	opportunity	seize an opportunity	機会をつかむ
+VO	gain	experience	gain experience	経験を積む
+VO	gain	control	gain control	支配権を得る
+VO	earn	respect	earn respect	尊敬を勝ち取る
+VO	lose	respect	lose respect	尊敬を失う
+VO	show	mercy	show mercy	慈悲を見せる
+VO	buy	time	buy time	時間を稼ぐ
+VO	waste	time	waste time	時間を無駄にする
+VO	kill	time	kill time	時間をつぶす
+VO	bear	fruit	bear fruit	実を結ぶ
+VO	cast	doubt	cast doubt	疑いを投げかける
+VO	change	mind	change one's mind	考えを変える
+VO	speak	mind	speak one's mind	本音を言う
+VO	clear	throat	clear one's throat	咳払いをする
+VO	cross	line	cross the line	一線を越える
+VO	push	luck	push one's luck	調子に乗る / 運を試しすぎる
+VO	stand	chance	stand a chance	見込みがある / 勝算がある
+VO	pull	trigger	pull the trigger	引き金を引く
+VO	shed	light	shed light	光を当てる / 解明する
+VO	put	end	put an end to	〜を終わらせる
+
+# --- AN: 形容詞 + 名詞 ---
+AN	rain	heavy	heavy rain	激しい雨 / 大雨
+AN	wind	strong	strong wind	強風
+AN	traffic	heavy	heavy traffic	激しい渋滞
+AN	breath	deep	deep breath	深呼吸
+AN	sleep	deep	deep sleep	深い眠り
+AN	trouble	deep	deep trouble	深刻なトラブル
+AN	sense	common	common sense	常識
+AN	silence	dead	dead silence	完全な沈黙 / 静まり返り
+AN	escape	narrow	narrow escape	九死に一生 / 危機一髪
+AN	guess	wild	wild guess	当てずっぽう / 根拠のない推測
+AN	time	hard	hard time	つらい時期 / 苦労
+AN	habit	bad	bad habit	悪い癖
+AN	friend	close	close friend	親友
+AN	call	close	close call	危機一髪 / 間一髪
+AN	reality	harsh	harsh reality	厳しい現実
+AN	truth	bitter	bitter truth	苦い真実 / つらい現実
+AN	expectation	high	high expectation	高い期待
+AN	chance	slim	slim chance	わずかな可能性
+AN	price	heavy	heavy price	大きな代償
+AN	mistake	grave	grave mistake	重大な過ち
+AN	mistake	fatal	fatal mistake	致命的なミス
+AN	danger	grave	grave danger	重大な危険
+AN	blow	fatal	fatal blow	致命的な一撃
+AN	wound	fatal	fatal wound	致命傷
+AN	deal	big	big deal	大したこと / 一大事
+AN	deal	great	great deal	大量の / 非常に
+AN	thing	wrong	wrong thing	間違ったもの / まずいこと
+AN	room	secret	secret room	隠し部屋
+AN	tunnel	hidden	hidden tunnel	隠しトンネル
+AN	strength	rippling	rippling strength	みなぎる力 / 波打つような力
+AN	faith	blind	blind faith	盲信
+AN	memory	vivid	vivid memory	鮮明な記憶
+AN	contrast	sharp	sharp contrast	鮮明な対比
+AN	glance	quick	quick glance	ちらりと見ること
+AN	relief	huge	huge relief	大きな安堵
+AN	effort	desperate	desperate effort	必死の努力
+AN	attempt	desperate	desperate attempt	必死の試み
+AN	measure	desperate	desperate measure	苦肉の策 / 非常手段
+AN	victory	decisive	decisive victory	決定的な勝利
+AN	battle	decisive	decisive battle	決戦
+AN	impact	huge	huge impact	巨大な影響
+AN	role	crucial	crucial role	極めて重要な役割
+AN	point	turning	turning point	転換点 / ターニングポイント
+
+# --- AV: 副詞 + 動詞/形容詞 ---
+AV	think	highly	think highly of	〜を高く評価する
+AV	speak	highly	speak highly of	〜を褒めちぎる
+AV	wound	horribly	horribly wounded	ひどく負傷した
+AV	wound	badly	badly wounded	重傷を負った
+AV	injure	badly	badly injured	大怪我をした
+AV	hurt	badly	badly hurt	ひどく傷ついた
+AV	damage	badly	badly damaged	ひどく損傷した
+AV	need	badly	badly need	どうしても必要とする
+AV	disappoint	deeply	deeply disappointed	深く失望した
+AV	disappointed	deeply	deeply disappointed	深く失望した
+AV	disappoint	bitterly	bitterly disappointed	ひどくがっかりした
+AV	disappointed	bitterly	bitterly disappointed	ひどくがっかりした
+AV	regret	deeply	deeply regret	深く後悔する
+AV	sorry	deeply	deeply sorry	心から申し訳ない
+AV	different	completely	completely different	まったく異なる
+AV	destroy	completely	completely destroyed	完全に破壊された
+AV	destroy	utterly	utterly destroyed	跡形もなく破壊された
+AV	recommend	strongly	strongly recommend	強く勧める
+AV	believe	strongly	strongly believe	強く信じる
+AV	oppose	strongly	strongly oppose	強く反対する
+AV	arm	heavily	heavily armed	重武装の
+AV	rely	heavily	rely heavily on	〜に大きく依存する
+AV	forbid	strictly	strictly forbidden	厳禁されている
+AV	know	widely	widely known	広く知られている
+AV	alive	barely	barely alive	かろうじて生きている
+AV	escape	narrowly	narrowly escape	かろうじて逃れる
+AV	glad	mighty	mighty glad	すごく嬉しい (口語強調)
+AV	perplexed	more	even more perplexed	さらに当惑して
+AV	help	clearly	clearly help	明らかに助ける
+
+# --- VN_P: 動詞+前置詞 + 目的語名詞 ---
+VN_P	live up to	expectation	live up to one's expectations	期待に応える
+VN_P	burst into	flame	burst into flames	炎上する / 燃え上がる
+VN_P	burst into	tear	burst into tears	わっと泣き出す
+VN_P	fall into	trap	fall into a trap	罠にはまる
+VN_P	come to	end	come to an end	終わりを迎える
+VN_P	bring to	end	bring to an end	終わらせる
+VN_P	get into	trouble	get into trouble	トラブルに巻き込まれる
+VN_P	run into	trouble	run into trouble	困難にぶつかる
+VN_P	keep in	mind	keep in mind	心に留めておく
+VN_P	bear in	mind	bear in mind	念頭に置く
+VN_P	take into	account	take into account	考慮に入れる
+VN_P	fall in	love	fall in love	恋に落ちる
+VN_P	lose in	thought	lost in thought	物思いにふける

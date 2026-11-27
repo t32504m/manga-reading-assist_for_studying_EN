@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>保存した表現・既知語管理 — Manga Reading Assistant</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #161b24;
+    --card: #1f2530;
+    --card-hover: #242b38;
+    --border: #3a4254;
+    --border-subtle: #2b3343;
+    --text: #e8eaed;
+    --text-sub: #c0c8d8;
+    --text-muted: #9aa3b2;
+    --text-dim: #6b7584;
+    --accent: #e8762d;
+    --accent-hover: #f2843d;
+    --danger: #c0392b;
+    --danger-soft: rgba(231, 76, 60, 0.16);
+    --ok: #27733b;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .container {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 24px 20px 48px;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+  }
+
+  .title-wrap h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .title-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .subtitle {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+
+  .tab-btn {
+    padding: 10px 16px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
+    border-radius: 6px 6px 0 0;
+  }
+
+  .tab-btn:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: rgba(232, 118, 45, 0.08);
+  }
+
+  .tab-panel[hidden] {
+    display: none;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+
+  .toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 240px;
+    flex-wrap: wrap;
+  }
+
+  .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 200px;
+    padding: 8px 11px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+
+  .search-input:focus {
+    border-color: var(--accent);
+  }
+
+  .filter-select {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .filter-select:focus {
+    border-color: var(--accent);
+  }
+
+  .btn {
+    padding: 8px 13px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: filter 0.15s, border-color 0.15s, background 0.15s;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    filter: brightness(1.12);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .btn-danger {
+    background: transparent;
+    border-color: #6b3535;
+    color: #f1948a;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    border-color: #c0392b;
+  }
+
+  .summary-bar {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+  }
+
+  .cards-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 13px 15px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .card:hover {
+    border-color: var(--border);
+    background: var(--card-hover);
+  }
+
+  .card-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .card-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .kind-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+
+  .kind-word {
+    background: rgba(232, 118, 45, 0.18);
+    color: #f5a66d;
+  }
+
+  .kind-idiom,
+  .kind-phrasal {
+    background: #2a3342;
+    color: #9ab4d6;
+  }
+
+  .kind-collocation {
+    background: #26342c;
+    color: #8fd4a4;
+  }
+
+  .kind-sentence {
+    background: #252e42;
+    color: #9cc0ff;
+  }
+
+  .term-text {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .term-text.is-expr {
+    color: #f5c57a;
+  }
+
+  .term-text.is-colloc {
+    color: #bfe3c8;
+  }
+
+  .speak-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.2;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .speak-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .level-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .saved-at {
+    font-size: 11px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+
+  .delete-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--text-muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .delete-btn:hover {
+    background: var(--danger-soft);
+    border-color: #c0392b;
+    color: #f1948a;
+  }
+
+  .ja-text {
+    margin-top: 7px;
+    font-size: 14px;
+    color: var(--text-sub);
+    word-break: break-word;
+  }
+
+  .sentence-box {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+    border-left: 2px solid var(--accent);
+    font-size: 12px;
+    color: var(--text-muted);
+    word-break: break-word;
+  }
+
+  .chips-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .chip:hover {
+    border-color: #525d75;
+    background: var(--card-hover);
+  }
+
+  .chip-remove {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .chip-remove:hover {
+    background: var(--danger-soft);
+    color: #f1948a;
+  }
+
+  .empty-state {
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .toast {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 1000;
+    padding: 9px 14px;
+    border-radius: 6px;
+    font-size: 13px;
+    color: #fff;
+    background: #2c3e50;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    max-width: 340px;
+  }
+
+  .toast.show {
+    opacity: 1;
+  }
+
+  .toast.ok {
+    background: var(--ok);
+  }
+
+  .toast.error {
+    background: var(--danger);
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-wrap">
+        <h1><span class="title-dot"></span>Manga Reading Assistant — 保存・既知語管理</h1>
+        <p class="subtitle">吹き出しから保存した語句・表現・セリフの振り返りと、既知リストの解除ができます</p>
+      </div>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab-btn active" id="tab-saved" role="tab" aria-selected="true" aria-controls="panel-saved">
+        保存した表現 (<span id="saved-count">0</span>)
+      </button>
+      <button type="button" class="tab-btn" id="tab-known" role="tab" aria-selected="false" aria-controls="panel-known">
+        既知にした単語 (<span id="known-count">0</span>)
+      </button>
+    </div>
+
+    <section id="panel-saved" class="tab-panel" role="tabpanel" aria-labelledby="tab-saved">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="search" id="saved-search" class="search-input" placeholder="語句・訳・セリフを検索..." autocomplete="off">
+          <select id="saved-kind-filter" class="filter-select" aria-label="種別フィルタ">
+            <option value="all">すべて</option>
+            <option value="word">単語</option>
+            <option value="expr">イディオム・句動詞</option>
+            <option value="collocation">コロケーション</option>
+            <option value="sentence">セリフ</option>
+          </select>
+        </div>
+        <div class="toolbar-right">
+          <button type="button" id="copy-tsv-btn" class="btn btn-primary">TSVコピー</button>
+          <button type="button" id="clear-saved-btn" class="btn btn-danger">全消去</button>
+        </div>
+      </div>
+
+      <div id="saved-summary" class="summary-bar"></div>
+      <div id="saved-list" class="cards-list"></div>
+    </section>
+
+    <section id="panel-known" class="tab-panel" role="tabpanel" aria-labelledby="tab-known" hidden>
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="search" id="known-search" class="search-input" placeholder="既知単語を検索..." autocomplete="off">
+        </div>
+        <div class="toolbar-right">
+          <button type="button" id="clear-known-btn" class="btn btn-danger">全解除</button>
+        </div>
+      </div>
+
+      <div id="known-summary" class="summary-bar"></div>
+      <div id="known-list" class="chips-wrap"></div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="saved.js"></script>
+</body>
+</html>

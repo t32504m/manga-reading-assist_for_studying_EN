@@ -1,0 +1,19 @@
+# Auto-detect text files and normalize line endings
+* text=auto eol=lf
+
+# Windows batch scripts MUST stay CRLF so cmd.exe goto/UTF-8 parsing never breaks
+*.bat text eol=crlf
+
+# Source, config, and docs stay LF
+*.py text eol=lf
+*.js text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.json text eol=lf
+*.tsv text eol=lf
+*.md text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,311 @@
+# 精選イディオム・定型口語表現・3語句動詞 (PhraseMatcher / 統合辞書用)
+# 形式: phrase<TAB>ja<TAB>pos(任意)
+# ※ 網羅は狙わず、漫画・日常会話で頻出かつ単体単語から意味が取りにくいものを中心に収録
+# ※ 大規模カバーは Wiktionary / JMdict 統合SQLite側が担う
+
+# --- 3語句動詞・重要句動詞 ---
+give up on	〜をあきらめる / 〜を見限る	VERB
+live up to	(期待など)に応える / 見合う	VERB
+get out of hand	手に負えなくなる / 制御不能になる	PHRASE
+put an end to	〜に終止符を打つ / 〜を終わらせる	PHRASE
+put up with	〜に耐える / 我慢する	VERB
+come up with	(案など)を思いつく	VERB
+catch up with	〜に追いつく	VERB
+keep up with	〜についていく	VERB
+look forward to	〜を楽しみにする	VERB
+look up to	〜を尊敬する	VERB
+look down on	〜を見下す	VERB
+run out of	〜を使い果たす / 切らす	VERB
+get rid of	〜を取り除く / 処分する	VERB
+get away with	〜をうまくやり遂げる / 罰を逃れる	VERB
+get along with	〜とうまくやっていく	VERB
+make up for	〜の埋め合わせをする	VERB
+stand up for	〜を擁護する / 味方する	VERB
+stand up to	〜に立ち向かう	VERB
+watch out for	〜に気をつける	VERB
+end up	結局〜になる	VERB
+freak out	パニックになる / 動揺させる	VERB
+mess up	台無しにする / 失敗する	VERB
+screw up	しくじる / 台無しにする	VERB
+power up	パワーアップする / 力を増す	VERB
+push past	〜を押し切って進む / 乗り越える	VERB
+help out	手を貸す / 助ける	VERB
+pull off	(困難なこと)をやり遂げる	VERB
+figure out	理解する / 解決策を見つけ出す	VERB
+calm down	落ち着く	VERB
+hang on	ちょっと待つ / しがみつく	VERB
+hold on	ちょっと待つ / 持ちこたえる	VERB
+hold back	抑える / ためらう / 引き留める	VERB
+watch out	気をつける	VERB
+shut up	黙る	VERB
+come on	さあ / おいおい / 頼むよ	INTJ
+show off	見せびらかす	VERB
+back down	引き下がる / 折れる	VERB
+back off	引き下がる / 手を引く	VERB
+pass out	気絶する / 配る	VERB
+knock out	気絶させる / 打ち負かす	VERB
+wipe out	全滅させる / 一掃する	VERB
+blow up	爆発する / 激怒する	VERB
+break down	故障する / 崩れ落ちる / 分解する	VERB
+turn out	〜だと判明する / 結果的に〜になる	VERB
+work out	うまくいく / 解決する / 運動する	VERB
+find out	突き止める / 気づく	VERB
+point out	指摘する	VERB
+carry out	実行する / 遂行する	VERB
+sort out	整理する / 解決する	VERB
+snap out of	(ショック・ぼんやり等から)ハッと正気に戻る	VERB
+take advantage of	〜を利用する / つけ込む	PHRASE
+take care of	〜の世話をする / 対処する	PHRASE
+make fun of	〜をからかう	PHRASE
+make sense	筋が通る / 意味をなす	PHRASE
+make sure	確かめる / 必ず〜する	PHRASE
+pay attention to	〜に注意を払う	PHRASE
+think highly of	〜を高く評価する	PHRASE
+think better of	〜を見直す / 考え直す	PHRASE
+risk one's life	命を懸ける	PHRASE
+lose one's mind	正気を失う / 気が狂う	PHRASE
+change one's mind	考えを変える	PHRASE
+make up one's mind	決心する	PHRASE
+
+# --- 助動詞相当・定型構文 ---
+ought to	〜すべきである / 〜のはずだ	AUX
+be meant to	〜することになっている / 〜するように作られている	PHRASE
+be supposed to	〜することになっている / 〜のはずだ	PHRASE
+be about to	まさに〜しようとしている	PHRASE
+be bound to	きっと〜する / 必ず〜する	PHRASE
+be willing to	喜んで〜する	PHRASE
+be likely to	〜しそうだ	PHRASE
+be able to	〜できる	PHRASE
+manage to	なんとか〜する	VERB
+tend to	〜する傾向がある	VERB
+used to	以前は〜したものだ	AUX
+had better	〜したほうがよい	AUX
+would rather	むしろ〜したい	AUX
+have to	〜しなければならない	AUX
+
+# --- 定型口語・慣用句・つなぎ表現 ---
+so be it	それでいい / ならば仕方ない	PHRASE
+what's done is done	済んだことは仕方ない / 覆水盆に返らず	PHRASE
+no worries	心配ない / どういたしまして	PHRASE
+no way	まさか / 絶対にありえない	PHRASE
+kind of	ちょっとした / なんだか / 〜みたいな	ADV
+sort of	ちょっとした / なんだか / 〜のような	ADV
+for nothing	無駄に / ただで	PHRASE
+in peril	危機に瀕して / 危険な状態で	PHRASE
+in trouble	困った状況で / トラブルに巻き込まれて	PHRASE
+in danger	危険な状態で	PHRASE
+on the way	途中で / 向かっているところ	PHRASE
+by the way	ところで	PHRASE
+in the way	邪魔になって	PHRASE
+out of the way	邪魔にならないところへ / 片付いて	PHRASE
+all the way	はるばる / ずっと最後まで	PHRASE
+so long	じゃあな / さよなら	INTJ
+well done	よくやった / お見事	INTJ
+of course	もちろん	ADV
+at least	少なくとも	ADV
+at last	ついに / やっと	ADV
+at once	すぐに / 同時に	ADV
+after all	結局のところ / やはり	ADV
+in fact	実際は	ADV
+in other words	言い換えれば	PHRASE
+as if	まるで〜かのように / まさか(皮肉)	SCONJ
+as though	まるで〜かのように	SCONJ
+as long as	〜する限り / 〜しさえすれば	SCONJ
+as soon as	〜するとすぐに	SCONJ
+even though	〜にもかかわらず / たとえ〜でも	SCONJ
+even if	たとえ〜だとしても	SCONJ
+no matter	たとえ〜であっても	SCONJ
+in order to	〜するために	SCONJ
+so far	今のところ	ADV
+right now	今すぐ / たった今	ADV
+right here	まさにここに	ADV
+for good	永久に / きっぱりと	ADV
+for sure	確実に / 間違いなく	ADV
+for real	本当に / マジで	ADV
+what the hell	一体何だ / 何てことだ	PHRASE
+what on earth	一体全体何だ	PHRASE
+how come	どうして / なぜ	ADV
+not at all	少しも〜ない / どういたしまして	ADV
+more or less	多かれ少なかれ / だいたい	ADV
+once in a while	たまには / 時々	ADV
+all of a sudden	突然に	ADV
+in time	間に合って / やがて	PHRASE
+on time	時間通りに	PHRASE
+out of nowhere	どこからともなく / 突然に	PHRASE
+from scratch	ゼロから / 最初から	PHRASE
+behind one's back	陰で / こっそり	PHRASE
+under control	制御下にある / 収まっている	PHRASE
+out of control	制御不能で	PHRASE
+on purpose	わざと / 故意に	PHRASE
+by accident	偶然に / うっかり	PHRASE
+by chance	偶然に	PHRASE
+in charge of	〜の責任者で / 担当して	PHRASE
+instead of	〜の代わりに	ADP
+because of	〜のせいで / 〜のおかげで	ADP
+in spite of	〜にもかかわらず	ADP
+regardless of	〜にかかわらず	ADP
+according to	〜によれば	ADP
+thanks to	〜のおかげで	ADP
+due to	〜が原因で	ADP
+up to	〜次第で / 〜まで	ADP
+in front of	〜の前に	ADP
+next to	〜の隣に	ADP
+apart from	〜は別として	ADP
+as well as	〜と同様に / 〜だけでなく	CCONJ
+rather than	〜というよりはむしろ	ADP
+other than	〜以外に	ADP
+plenty of	たくさんの〜	DET
+a bunch of	たくさんの〜 / 一団の〜	DET
+a couple of	2、3の〜 / 数個の〜	DET
+a bit of	少しの〜	DET
+a lot of	たくさんの〜	DET
+
+# --- 複合表現・イディオム (単体語へ分解すると誤学習しやすい慣用表現) ---
+in plain sight	丸見えの場所で / 堂々と目の前に	PHRASE
+plain sight	丸見え / はっきり見える場所	PHRASE
+out of sight	視界の外に / 見えないところに	PHRASE
+at first sight	一目で / 一見したところ	PHRASE
+lose sight of	〜を見失う / 見落とす	VERB
+catch sight of	〜をちらっと見かける	VERB
+out of the blue	出し抜けに / 思いがけず突然	PHRASE
+dead end	行き止まり / 袋小路	PHRASE
+blind spot	死角 / 盲点	PHRASE
+piece of cake	朝飯前 / とても簡単なこと	PHRASE
+cold feet	怖気づくこと / 尻込み	PHRASE
+second thoughts	思い直し / 再考 / 迷い	PHRASE
+take for granted	〜を当然だと思う / ありがたみを忘れる	VERB
+for granted	当然のこととして / 受け売りで	PHRASE
+on the verge of	まさに〜しようとして / 〜の瀬戸際で	PHRASE
+on thin ice	危ない橋を渡って / 危険な状況で	PHRASE
+thin ice	危険な立場 / 薄氷	PHRASE
+silver lining	悪い状況の中の希望の兆し / 一筋の光	PHRASE
+high time	もうとっくに〜すべき時	PHRASE
+at stake	危機に瀕して / 賭けられて	PHRASE
+in vain	無駄に / 徒労に	PHRASE
+by all means	ぜひとも / どんな手段を使ってでも	PHRASE
+by no means	決して〜ない	PHRASE
+out of the question	問題外で / 不可能で	PHRASE
+on the spot	その場で / 即座に	PHRASE
+behind the scenes	舞台裏で / 秘密裏に	PHRASE
+in the long run	長い目で見れば / 結局は	PHRASE
+in the first place	そもそも / 最初から	PHRASE
+for the sake of	〜のために / 〜の利益のために	PHRASE
+hard feelings	悪感情 / 恨み	PHRASE
+mixed feelings	複雑な気持ち	PHRASE
+gut feeling	直感 / 勘	PHRASE
+foul play	卑怯な行為 / 不正 / 犯罪	PHRASE
+bad blood	不仲 / 遺恨 / 反目	PHRASE
+last straw	我慢の限界 / 決定的な一撃	PHRASE
+last resort	最後の手段	PHRASE
+raw deal	不当な扱い / 割に合わない取引	PHRASE
+fair play	正々堂々 / 公正な振る舞い	PHRASE
+fine print	(契約などの)細かい注意書き / 落とし穴	PHRASE
+white lie	罪のない嘘 / 優しい嘘	PHRASE
+dirty work	汚い仕事 / 面倒な汚れ役	PHRASE
+small talk	世間話 / 雑談	PHRASE
+long shot	当たればラッキーな試み / 見込み薄の賭け	PHRASE
+fair share	正当な分け前 / 相応の割合	PHRASE
+good riddance	せいせいする / 厄介払い	INTJ
+free will	自由意志	PHRASE
+first impression	第一印象	PHRASE
+open secret	公然の秘密	PHRASE
+false alarm	誤報 / 取り越し苦労	PHRASE
+vicious circle	悪循環	PHRASE
+point of no return	後戻りできない地点	PHRASE
+rule of thumb	経験則 / 大まかな目安	PHRASE
+change of heart	心変わり / 気持ちの変化	PHRASE
+state of mind	心の状態 / 気分	PHRASE
+peace of mind	心の平穏 / 安心	PHRASE
+benefit of the doubt	疑わしきは罰せず / 善意に解釈すること	PHRASE
+matter of time	時間の問題	PHRASE
+as a matter of fact	実のところ / 実際は	PHRASE
+for the time being	当分の間 / さしあたり	PHRASE
+all along	最初からずっと	ADV
+all at once	突然 / 一度に	ADV
+by far	ずば抜けて / はるかに	ADV
+far from	〜どころではない / 決して〜でない	PHRASE
+in short	要するに / 手短に言えば	ADV
+in particular	特に / とりわけ	ADV
+in general	一般的に / おおむね	ADV
+in detail	詳しく / 詳細に	ADV
+in advance	前もって / 事前に	ADV
+in person	直接に / 本人が	ADV
+in public	人前で / 公然と	ADV
+in private	内密に / 個人的な場で	ADV
+in common	共通して	PHRASE
+in turn	順番に / 結果として	ADV
+in effect	事実上 / 有効で	ADV
+at odds	対立して / 食い違って	PHRASE
+at ease	くつろいで / 安心して	PHRASE
+at random	無作為に / 手当たり次第に	ADV
+at best	せいぜい / よくても	ADV
+at worst	最悪の場合でも	ADV
+at most	せいぜい / 最大でも	ADV
+at all costs	どんな犠牲を払っても / 絶対に	ADV
+on edge	ピリピリして / イライラして	PHRASE
+on guard	警戒して / 身構えて	PHRASE
+on the whole	全体として / おおむね	ADV
+on the contrary	それどころか / 逆に	ADV
+on behalf of	〜を代表して / 〜の代わりに	ADP
+under pressure	プレッシャーを受けて / 圧力を受けて	PHRASE
+out of place	場違いで / そぐわない	PHRASE
+out of order	故障して / 順番が狂って	PHRASE
+out of breath	息を切らして	PHRASE
+out of luck	運が悪くて / ついていない	PHRASE
+off guard	油断して / 不意を突かれて	PHRASE
+off the hook	責任を免れて / 無罪放免で	PHRASE
+on the line	危機に晒されて / 賭けられて	PHRASE
+in the dark	何も知らされずに / 暗闇の中で	PHRASE
+in the clear	疑いが晴れて / 安全圏で	PHRASE
+in the flesh	生身で / 実物で	PHRASE
+in the meantime	その間に / 一方では	ADV
+by the book	規則通りに / マニュアル通りに	PHRASE
+under the weather	体調が悪くて / 気分が優れない	PHRASE
+sooner or later	遅かれ早かれ	ADV
+little by little	少しずつ / 次第に	ADV
+step by step	一歩ずつ / 段階的に	ADV
+side by side	並んで / 力を合わせて	ADV
+face to face	面と向かって / 対面で	ADV
+hand in hand	手を取り合って / 相まって	ADV
+eye to eye	意見が一致して / まともに向き合って	ADV
+back and forth	行ったり来たり / やり取りして	ADV
+ups and downs	浮き沈み / 栄枯盛衰	PHRASE
+pros and cons	賛否両論 / 長所と短所	PHRASE
+trial and error	試行錯誤	PHRASE
+hit or miss	当たり外れのある / 行き当たりばったりの	ADJ
+all or nothing	一か八か / 全か無か	PHRASE
+now or never	今しかない / この機を逃せば二度とない	PHRASE
+give or take	およそ〜前後 / 多少の差はあれ	ADV
+make or break	一か八かの / 成否を分ける	ADJ
+safe and sound	無事で / 元気で	ADJ
+sick and tired	うんざりして / 愛想が尽きて	ADJ
+above all	何よりも / とりわけ	ADV
+at any rate	とにかく / いずれにせよ	ADV
+in any case	とにかく / いずれにしても	ADV
+in that case	それなら / その場合は	ADV
+in the end	結局は / 最終的に	ADV
+at the end of the day	結局のところ / 最終的には	PHRASE
+to be honest	正直に言うと	PHRASE
+to tell the truth	実を言うと	PHRASE
+believe it or not	信じられないかもしれないが	PHRASE
+come to think of it	そういえば / 考えてみると	PHRASE
+speak of the devil	噂をすれば影	PHRASE
+easier said than done	言うは易く行うは難し	PHRASE
+no wonder	なるほど〜なわけだ / 不思議ではない	PHRASE
+no doubt	間違いなく / きっと	ADV
+no chance	絶対にありえない / 見込みゼロ	PHRASE
+no big deal	大したことない	PHRASE
+my bad	私のミスだ / ごめん	INTJ
+fair enough	なるほど / 分かった / それも一理ある	INTJ
+never mind	気にするな / なんでもない	PHRASE
+long story short	手短に言うと / 要するに	PHRASE
+cut it out	いい加減にしろ / やめろ	INTJ
+knock it off	やめろ / いい加減にしろ	INTJ
+give me a break	勘弁してくれ / 冗談だろ	INTJ
+you bet	もちろんさ / いいとも	INTJ
+so much for	〜もおしまいだ / 〜はこの程度か	PHRASE
+what a shame	残念だな / なんてこった	INTJ
+what a pity	かわいそうに / 残念だな	INTJ
+what a relief	ああ安心した / よかった	INTJ
+for goodness sake	頼むから / 一体全体	PHRASE
+for heaven's sake	頼むから / 一体どうしたんだ	PHRASE

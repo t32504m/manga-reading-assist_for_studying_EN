@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>英単語辞書・派生語ツリー - Manga Reading Assistant</title>
+<style>
+  :root {
+    --bg: #161b24;
+    --panel: #1f2530;
+    --panel-sub: #171d27;
+    --border: #2e3748;
+    --border-strong: #46536b;
+    --text: #e8eaed;
+    --muted: #9aa3b2;
+    --dim: #6e7889;
+    --accent: #e8762d;
+    --blue: #5c8be6;
+    --green: #8fd4a4;
+    --yellow: #f5c57a;
+    --danger: #d9534f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif;
+    line-height: 1.55;
+  }
+  .page {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 20px 18px 56px;
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  h1 {
+    margin: 0;
+    font-size: 19px;
+    color: var(--accent);
+    letter-spacing: 0.02em;
+  }
+  .nav-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    background: var(--panel);
+    color: var(--text);
+    padding: 6px 12px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .btn:hover:not(:disabled) { background: #293242; border-color: #607292; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn.primary { background: #2d6cdf; border-color: #2d6cdf; color: #fff; font-weight: 600; }
+  .btn.primary:hover:not(:disabled) { background: #255bc0; }
+  .btn.danger { background: #b83b3b; border-color: #b83b3b; color: #fff; font-weight: 600; }
+  .btn.danger:hover:not(:disabled) { background: #9b3030; }
+  .btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .btn.mini { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
+
+  .server-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--panel-sub);
+    color: var(--muted);
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--dim);
+  }
+  .dot.ok { background: #3fb950; }
+  .dot.warn { background: #e8762d; animation: mra-pulse 1s infinite; }
+  .dot.err { background: #d9534f; }
+  @keyframes mra-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* 検索エリア */
+  .search-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    margin-bottom: 16px;
+  }
+  .search-form {
+    position: relative;
+    display: flex;
+    gap: 8px;
+  }
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: #10141c;
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+  }
+  .search-input:focus { border-color: var(--blue); }
+  .suggest-list {
+    position: absolute;
+    left: 0;
+    right: 92px;
+    top: calc(100% + 4px);
+    background: #1a2130;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+    z-index: 40;
+    max-height: 320px;
+    overflow-y: auto;
+    display: none;
+  }
+  .suggest-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    font-size: 13px;
+  }
+  .suggest-item:last-child { border-bottom: none; }
+  .suggest-item:hover, .suggest-item.active { background: #263248; }
+  .suggest-word { font-weight: 600; color: var(--yellow); min-width: 110px; }
+  .suggest-ja { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .chips-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .chip-btn {
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel-sub);
+    color: var(--muted);
+    padding: 2px 9px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .chip-btn:hover { border-color: var(--blue); color: #dce7ff; }
+
+  /* カード共通 */
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 15px 16px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* 見出しヘッダー */
+  .entry-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .entry-word-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .headword {
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--yellow);
+    line-height: 1.2;
+  }
+  .cefr-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: #232c3d;
+    color: #c8d6ee;
+  }
+  .cefr-A1, .cefr-A2 { border-color: #2f6c49; background: #1d3527; color: #8fd4a4; }
+  .cefr-B1, .cefr-B2 { border-color: #365c96; background: #1d2b44; color: #9cc0ff; }
+  .cefr-C1, .cefr-C2 { border-color: #8f502b; background: #382319; color: #f6b284; }
+
+  .pron-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .ipa-pill {
+    font-family: "Segoe UI", "DejaVu Sans", sans-serif;
+    font-size: 13px;
+    color: #d4deee;
+    background: var(--panel-sub);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 8px;
+  }
+  .ipa-tag {
+    font-size: 10px;
+    color: var(--muted);
+    margin-right: 4px;
+    font-weight: 600;
+  }
+
+  /* 意味セクション */
+  .pos-group { margin-bottom: 10px; }
+  .pos-group:last-child { margin-bottom: 0; }
+  .pos-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 4px;
+    background: #273347;
+    color: #9cc0ff;
+    margin-bottom: 5px;
+    letter-spacing: 0.03em;
+  }
+  .sense-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+  }
+  .sense-list li { margin-bottom: 4px; }
+  .sense-ja { color: var(--text); }
+  .sense-en { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .rare-tag {
+    font-size: 10px;
+    color: #eab37d;
+    border: 1px solid #6b4b2b;
+    background: #2c2016;
+    border-radius: 4px;
+    padding: 0 5px;
+    margin-left: 6px;
+  }
+
+  /* 派生語ファミリーツリー */
+  .tree-root-wrap { margin-top: 4px; }
+  .tree-children {
+    list-style: none;
+    margin: 6px 0 2px 14px;
+    padding-left: 14px;
+    border-left: 1px dashed #3d4b64;
+  }
+  .tree-branch {
+    position: relative;
+    margin: 6px 0;
+  }
+  .tree-branch::before {
+    content: "";
+    position: absolute;
+    left: -14px;
+    top: 15px;
+    width: 12px;
+    border-top: 1px dashed #3d4b64;
+  }
+  .tree-node {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-sub);
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .tree-node:hover {
+    border-color: var(--blue);
+    background: #202a3b;
+  }
+  .tree-node.is-target {
+    border-color: var(--accent);
+    background: rgba(232, 118, 45, 0.14);
+  }
+  .tree-rel {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: #242e3f;
+    color: #9ec0f8;
+    white-space: nowrap;
+  }
+  .tree-word {
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--yellow);
+  }
+  .tree-node.is-target .tree-word { color: #ffba82; }
+  .tree-meta {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .tree-ipa {
+    font-size: 11px;
+    color: #9fb0c8;
+  }
+  .tree-gloss {
+    font-size: 12px;
+    color: #cdd5e2;
+  }
+
+  /* フレーズタブ */
+  .tab-bar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .tab-btn {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel-sub);
+    color: var(--muted);
+    padding: 4px 10px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    background: #273754;
+    border-color: var(--blue);
+    color: #fff;
+    font-weight: 600;
+  }
+  .phrase-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    font-size: 12px;
+  }
+  .phrase-item:hover { background: rgba(255, 255, 255, 0.03); }
+  .phrase-left { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+  .phrase-text { font-weight: 600; color: #bfe3c8; }
+  .phrase-text.idiom { color: var(--yellow); }
+  .phrase-text.phrasal { color: #9cc0ff; }
+  .phrase-meaning { color: #d3dbe7; }
+  .phrase-en { color: var(--muted); font-size: 11px; }
+
+  /* LLM 例文エリア */
+  .llm-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .llm-select {
+    background: #10141c;
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+  .example-card {
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--panel-sub);
+    border-left: 3px solid var(--blue);
+    margin-bottom: 8px;
+  }
+  .example-en {
+    font-size: 13.5px;
+    color: #eef2f7;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .example-ja {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 3px;
+  }
+  .focus-mark {
+    background: rgba(232, 118, 45, 0.25);
+    color: #ffd3a8;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .note-box {
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: rgba(143, 212, 164, 0.08);
+    border: 1px solid rgba(143, 212, 164, 0.28);
+    font-size: 12px;
+    color: #cfead7;
+    margin-top: 6px;
+  }
+
+  .empty-state {
+    text-align: center;
+    color: var(--muted);
+    padding: 28px 14px;
+    font-size: 13px;
+  }
+  .msg-warn {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(232, 118, 45, 0.12);
+    border: 1px solid rgba(232, 118, 45, 0.35);
+    color: #ffcaa0;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <div class="title-wrap">
+      <h1>📖 英単語辞書・派生語ツリー</h1>
+      <span class="server-pill" id="server_pill">
+        <span class="dot" id="server_dot"></span>
+        <span id="server_status_text">接続確認中...</span>
+      </span>
+      <button type="button" class="btn mini primary" id="start_server_btn" style="display:none">サーバー起動</button>
+    </div>
+    <div class="nav-group">
+      <button type="button" class="btn mini" id="open_saved_btn">★ 保存一覧</button>
+      <button type="button" class="btn mini" id="open_options_btn">⚙ 設定</button>
+    </div>
+  </div>
+
+  <div class="search-card">
+    <form class="search-form" id="search_form" autocomplete="off">
+      <input type="text" class="search-input" id="search_input" placeholder="英単語を検索 (例: unprecedented, create, sight, precedention)..." autofocus>
+      <button type="submit" class="btn primary" id="search_btn">検索</button>
+      <div class="suggest-list" id="suggest_list"></div>
+    </form>
+    <div class="chips-row" id="history_row"></div>
+    <div class="chips-row" id="sample_row">
+      <span>お試し:</span>
+      <button type="button" class="chip-btn" data-sample="unprecedented">unprecedented</button>
+      <button type="button" class="chip-btn" data-sample="precede">precede</button>
+      <button type="button" class="chip-btn" data-sample="create">create</button>
+      <button type="button" class="chip-btn" data-sample="sight">sight</button>
+      <button type="button" class="chip-btn" data-sample="precedention">precedention (未収録例)</button>
+    </div>
+  </div>
+
+  <div id="content_area">
+    <div class="card empty-state">
+      上の検索欄に英単語を入力すると、品詞別の意味・IPA発音・読み上げ・派生語ファミリーツリー・関連イディオムや句動詞を表示します。
+    </div>
+  </div>
+</div>
+<script src="dict.js"></script>
+</body>
+</html>
