@@ -643,6 +643,387 @@ _TIGHT_TO_HEADS = {
 }
 
 
+_CAUSATIVE_VERBS = {"let", "make", "have"}
+_PERCEPTION_VERBS = {"see", "watch", "hear", "feel", "notice", "observe"}
+_SVOC_VERBS = {"keep", "make", "leave", "find", "consider", "call", "paint", "drive", "render"}
+
+_LINKING_VERBS = {
+    "be", "become", "seem", "appear", "look", "feel", "sound", "taste", "smell",
+    "remain", "stay", "keep", "grow", "turn", "get", "prove", "fall", "go",
+    "come", "run", "lie", "stand",
+}
+_DITRANSITIVE_VERBS = {
+    "give", "tell", "show", "teach", "send", "offer", "lend", "pass", "bring",
+    "buy", "make", "get", "find", "ask", "pay", "promise", "owe", "hand",
+    "grant", "award", "leave", "read", "write", "cook", "sing", "throw",
+    "cost", "save", "spare", "wish", "envy", "forgive", "remind", "warn",
+    "inform", "convince", "assure", "notify",
+}
+_SVOC_BASE_VERBS = _SVOC_VERBS | _CAUSATIVE_VERBS | {
+    "help", "name", "elect", "appoint", "choose", "declare", "turn", "prove",
+    "think", "believe", "hold", "judge", "deem", "get", "set", "catch",
+    "send", "push", "pull", "wipe", "cut", "dye",
+}
+_SVOC_TO_VERBS = {
+    "want", "ask", "tell", "allow", "enable", "expect", "force", "order",
+    "encourage", "persuade", "advise", "remind", "warn", "urge", "invite",
+    "permit", "forbid", "cause", "get", "help", "teach", "require", "compel",
+    "convince", "motivate", "inspire", "beg", "implore", "command", "instruct",
+    "lead", "need", "like",
+}
+_SVOC_ALL_VERBS = _SVOC_BASE_VERBS | _PERCEPTION_VERBS | _SVOC_TO_VERBS
+_CLAUSE_WH_MARKS = {"that", "if", "whether", "what", "who", "whom", "whose", "which", "how", "why", "where", "when"}
+_CLAUSE_PRIORITY = {"ROOT": 0, "conj": 1, "advcl": 2, "ccomp": 3, "relcl": 4}
+
+
+def _short_phrase(tok, doc, max_words: int = 5, exclude_ids: set[int] | None = None) -> str:
+    """要素スパン (S/O/C) 用の簡潔な句テキストを返す。"""
+    if tok is None:
+        return ""
+    skip_deps = {"advcl", "relcl", "ccomp", "parataxis", "punct"}
+    if tok.dep_ == "dative":
+        skip_deps = skip_deps | {"appos", "npadvmod"}
+    excluded = exclude_ids or set()
+    collected: list[Any] = []
+
+    def _walk(node) -> None:
+        if node.i in excluded:
+            return
+        collected.append(node)
+        for ch in node.children:
+            if ch.i in excluded or ch.dep_ in skip_deps or ch.is_punct or ch.is_space:
+                continue
+            _walk(ch)
+
+    _walk(tok)
+    collected.sort(key=lambda t: t.i)
+    words = [t.text for t in collected if not t.is_punct and not t.is_space]
+    if not words:
+        return tok.text
+    if len(words) > max_words:
+        return " ".join(words[:max_words]) + "..."
+    # 除外トークンがなく連続区間なら原文そのまま (アポストロフィ等を保持)
+    first_i, last_i = collected[0].i, collected[-1].i
+    if not excluded and (last_i - first_i + 1) == len(collected):
+        return doc[first_i:last_i + 1].text.strip()
+    return " ".join(words)
+
+
+def _format_verb_phrase(outer_tok, inner_tok, doc) -> str:
+    """動詞 (V) 要素の助動詞・否定・小詞を含めた簡潔な表記を返す。"""
+    toks: list[Any] = [outer_tok]
+    for c in outer_tok.children:
+        if c.dep_ in ("aux", "auxpass", "neg", "prt"):
+            toks.append(c)
+    if inner_tok is not None and inner_tok.i != outer_tok.i:
+        toks.append(inner_tok)
+        for c in inner_tok.children:
+            if c.dep_ in ("aux", "auxpass", "neg", "prt"):
+                toks.append(c)
+    toks = sorted({t.i: t for t in toks}.values(), key=lambda t: t.i)
+    if not toks:
+        return outer_tok.text
+    return doc[toks[0].i:toks[-1].i + 1].text.strip()
+
+
+def _has_wh_or_mark(tok) -> bool:
+    return any(
+        c.lower_ in _CLAUSE_WH_MARKS and c.dep_ in ("mark", "advmod", "nsubj", "dobj", "pobj", "det")
+        for c in tok.children
+    )
+
+
+def _dep_depth(tok) -> int:
+    d = 0
+    cur = tok
+    seen = set()
+    while cur.head != cur and cur.i not in seen and d < 32:
+        seen.add(cur.i)
+        cur = cur.head
+        d += 1
+    return d
+
+
+def _classify_clauses(doc) -> dict[int, dict[str, Any]]:
+    """
+    doc 内の有限節（主節・従属節・等位節・関係詞節・命令文）ごとに 5 文型 (SV/SVC/SVO/SVOO/SVOC) を判定し、
+    {clause_head_token_i: {"pattern": str, "elements": dict[str, str], "priority": int}} を返す。
+    体言止め・感嘆文・非有限句は無理に分類しない。
+    """
+    cand_deps = {"ROOT", "advcl", "relcl", "ccomp", "conj"}
+    candidates = []
+    for tok in doc:
+        if tok.dep_ not in cand_deps:
+            continue
+        children = list(tok.children)
+        has_own_subj = any(c.dep_ in ("nsubj", "nsubjpass", "csubj", "csubjpass", "expl") for c in children)
+        if tok.pos_ not in ("VERB", "AUX") and not has_own_subj:
+            continue
+
+        # 非有限の分詞構文 / 不定詞副詞節・不定詞形容詞句は節として独立分類しない
+        has_to_aux = any(c.lower_ == "to" and c.dep_ == "aux" for c in children)
+        has_finite_aux = any(c.dep_ in ("aux", "auxpass") and c.lower_ != "to" for c in children)
+        if tok.dep_ == "advcl" and not has_own_subj:
+            if has_to_aux or (tok.tag_ in ("VBG", "VBN") and not has_finite_aux):
+                continue
+        if tok.dep_ == "relcl" and not has_own_subj and tok.tag_ == "VB" and has_to_aux:
+            continue
+        if tok.tag_ == "VBG" and not has_own_subj and not has_finite_aux:
+            continue
+
+        candidates.append(tok)
+
+    # 親節を先に処理し、SVOC が ccomp 小節を吸収できるようにする
+    candidates.sort(key=lambda t: (_dep_depth(t), t.i))
+    absorbed_ccomp_ids: set[int] = set()
+    clause_by_head: dict[int, dict[str, Any]] = {}
+
+    for outer in candidates:
+        if outer.i in absorbed_ccomp_ids:
+            continue
+
+        # 半助動詞 (be going to V / used to V) を展開
+        v = outer
+        outer_children = list(outer.children)
+        if outer.lemma_.lower() == "go":
+            xc = next((c for c in outer_children if c.dep_ == "xcomp" and c.pos_ in ("VERB", "AUX")), None)
+            if xc is not None and any(gc.lower_ == "to" and gc.dep_ == "aux" for gc in xc.children):
+                v = xc
+        elif outer.lower_ == "used" and outer.i + 1 < len(doc) and doc[outer.i + 1].lower_ == "to":
+            xc = next((c for c in outer_children if c.dep_ == "xcomp" and c.pos_ in ("VERB", "AUX")), None)
+            if xc is not None:
+                v = xc
+
+        # 主語探索 (conj は主節と主語を共有するケースを許容)
+        subj_tok = next(
+            (c for c in outer_children if c.dep_ in ("nsubj", "nsubjpass", "csubj", "csubjpass")),
+            None,
+        )
+        expl_tok = next((c for c in outer_children if c.dep_ == "expl"), None)
+        has_subj = subj_tok is not None or expl_tok is not None
+        if not has_subj and outer.dep_ == "conj":
+            cur = outer
+            seen_h = set()
+            while cur.dep_ == "conj" and cur.head != cur and cur.i not in seen_h:
+                seen_h.add(cur.i)
+                cur = cur.head
+                h_subj = next(
+                    (c for c in cur.children if c.dep_ in ("nsubj", "nsubjpass", "csubj", "csubjpass", "expl")),
+                    None,
+                )
+                if h_subj is not None:
+                    has_subj = True
+                    if h_subj.dep_ == "expl":
+                        expl_tok = h_subj
+                    else:
+                        subj_tok = h_subj
+                    break
+
+        outer_aux = [c for c in outer_children if c.dep_ in ("aux", "auxpass")]
+        is_imperative = (
+            not has_subj
+            and outer.dep_ in ("ROOT", "conj")
+            and outer.tag_ in ("VB", "VBP")
+            and not any(c.tag_ == "MD" for c in outer_aux)
+        )
+        # 主語も命令法でもない従属・等位断片 ("Not gonna lie" 等) は除外
+        if not has_subj and not is_imperative:
+            continue
+
+        children = list(v.children)
+        aux_list = [c for c in children if c.dep_ in ("aux", "auxpass")]
+        is_passive = any(c.dep_ == "auxpass" for c in (outer_aux + aux_list)) or (
+            any(c.dep_ == "nsubjpass" for c in outer_children)
+        )
+        lemma = v.lemma_.lower()
+        verb_txt = _format_verb_phrase(outer, v, doc)
+
+        dobjs = sorted((c for c in children if c.dep_ == "dobj"), key=lambda t: t.i)
+        real_datives = sorted((c for c in children if c.dep_ == "dative" and c.pos_ != "ADP"), key=lambda t: t.i)
+        oprds = sorted((c for c in children if c.dep_ == "oprd"), key=lambda t: t.i)
+        attrs = sorted((c for c in children if c.dep_ == "attr"), key=lambda t: t.i)
+        acomps = sorted((c for c in children if c.dep_ == "acomp"), key=lambda t: t.i)
+        acomp_attr = acomps + attrs
+        ccomps = sorted((c for c in children if c.dep_ == "ccomp"), key=lambda t: t.i)
+        xcomps = sorted((c for c in children if c.dep_ == "xcomp"), key=lambda t: t.i)
+
+        pattern = "SV"
+        elements: dict[str, str] = {}
+        if not is_imperative:
+            if subj_tok is not None:
+                elements["S"] = _short_phrase(subj_tok, doc)
+            elif expl_tok is not None:
+                elements["S"] = expl_tok.text
+        elements["V"] = verb_txt
+
+        # 1) 受動態: be + Vpp / get + Vpp
+        if is_passive:
+            if dobjs or ccomps:
+                pattern = "SVO"
+                elements["O"] = _short_phrase(dobjs[0] if dobjs else ccomps[0], doc)
+            elif oprds or acomp_attr or (xcomps and lemma in _SVOC_ALL_VERBS):
+                pattern = "SVC"
+                c_tok = oprds[0] if oprds else (acomp_attr[0] if acomp_attr else xcomps[0])
+                elements["C"] = _short_phrase(c_tok, doc)
+            else:
+                pattern = "SV"
+
+        # 2) 存在文 There + be
+        elif lemma == "be" and expl_tok is not None and expl_tok.lower_ == "there":
+            pattern = "SV"
+            if attrs and not is_imperative:
+                elements["S"] = _short_phrase(attrs[0], doc)
+
+        # 3) 第4文型 (SVOO)
+        elif real_datives and (dobjs or ccomps or xcomps or lemma in _DITRANSITIVE_VERBS):
+            pattern = "SVOO"
+            elements["O1"] = _short_phrase(real_datives[0], doc)
+            if dobjs:
+                elements["O2"] = _short_phrase(dobjs[0], doc)
+            elif ccomps:
+                elements["O2"] = _short_phrase(ccomps[0], doc)
+            elif xcomps:
+                elements["O2"] = _short_phrase(xcomps[0], doc)
+            else:
+                # spaCy が "showed his friends the secret map" の第2目的語を dative 後に appos/npadvmod へ落とす場合の補完
+                o2_cand = next(
+                    (c for c in children if c.i > real_datives[0].i and c.dep_ in ("npadvmod", "appos", "nmod", "nsubj")),
+                    None,
+                )
+                if o2_cand is None:
+                    o2_cand = next(
+                        (gc for gc in real_datives[0].children if gc.dep_ in ("appos", "npadvmod")),
+                        None,
+                    )
+                if o2_cand is None and real_datives[0].i + 1 < len(doc):
+                    dative_end = max(t.i for t in real_datives[0].subtree)
+                    if dative_end + 1 < len(doc):
+                        nxt = doc[dative_end + 1]
+                        if nxt.pos_ in ("DET", "NOUN", "PRON", "PROPN", "ADJ") and nxt.head.i in (v.i, real_datives[0].i):
+                            o2_cand = nxt if nxt.pos_ != "DET" else nxt.head
+                if o2_cand is not None:
+                    elements["O2"] = _short_phrase(o2_cand, doc)
+
+        elif dobjs and lemma in _DITRANSITIVE_VERBS and (
+            any(_has_wh_or_mark(cc) for cc in ccomps) or any(_has_wh_or_mark(xc) for xc in xcomps)
+        ):
+            pattern = "SVOO"
+            elements["O1"] = _short_phrase(dobjs[0], doc)
+            wh_comp = next((c for c in (ccomps + xcomps) if _has_wh_or_mark(c)), None)
+            if wh_comp is not None:
+                elements["O2"] = _short_phrase(wh_comp, doc)
+
+        # 4) 第5文型 (SVOC)
+        else:
+            svoc_matched = False
+
+            # (4a) dobj + oprd ("They named their baby Leo")
+            if dobjs and oprds:
+                pattern = "SVOC"
+                elements["O"] = _short_phrase(dobjs[0], doc)
+                elements["C"] = _short_phrase(oprds[0], doc)
+                svoc_matched = True
+
+            # (4b) small clause in ccomp ("made everyone happy", "consider him my best friend", "want you to join", "keep the door closed")
+            if not svoc_matched and ccomps:
+                for cc in ccomps:
+                    cc_children = list(cc.children)
+                    cc_subjs = sorted((gc for gc in cc_children if gc.dep_ in ("nsubj", "nsubjpass")), key=lambda t: t.i)
+                    if not cc_subjs or _has_wh_or_mark(cc):
+                        continue
+                    cc_finite_aux = any(
+                        gc.dep_ in ("aux", "auxpass") and gc.tag_ in ("MD", "VBZ", "VBD", "VBP")
+                        for gc in cc_children
+                    )
+                    if cc_finite_aux:
+                        continue
+                    is_nominal_adj_sc = cc.pos_ in ("ADJ", "NOUN", "PROPN") and (
+                        lemma in _SVOC_ALL_VERBS or cc.pos_ == "ADJ"
+                    )
+                    is_nonfinite_sc = (
+                        cc.pos_ in ("VERB", "AUX")
+                        and cc.tag_ in ("VB", "VBG", "VBN")
+                        and lemma in _SVOC_ALL_VERBS
+                    )
+                    if is_nominal_adj_sc or is_nonfinite_sc:
+                        pattern = "SVOC"
+                        elements["O"] = _short_phrase(cc_subjs[0], doc)
+                        elements["C"] = _short_phrase(cc, doc, exclude_ids={cc_subjs[0].i})
+                        absorbed_ccomp_ids.add(cc.i)
+                        svoc_matched = True
+                        break
+
+            # (4c) dobj + xcomp ("asked me to wait", "kept the system running")
+            if not svoc_matched and dobjs and xcomps and lemma in _SVOC_ALL_VERBS:
+                xc = next((c for c in xcomps if not _has_wh_or_mark(c)), None)
+                if xc is not None:
+                    pattern = "SVOC"
+                    elements["O"] = _short_phrase(dobjs[0], doc)
+                    elements["C"] = _short_phrase(xc, doc)
+                    svoc_matched = True
+
+            # (4d) perception / catch / keep + dobj + acl(VBG/VBN) ("heard someone knocking on the door")
+            if not svoc_matched and dobjs and lemma in (_PERCEPTION_VERBS | {"find", "catch", "keep", "leave", "get", "have"}):
+                for obj in dobjs:
+                    acl_v = next(
+                        (gc for gc in obj.children if gc.dep_ == "acl" and gc.pos_ == "VERB" and gc.tag_ in ("VBG", "VBN")),
+                        None,
+                    )
+                    if acl_v is not None:
+                        pattern = "SVOC"
+                        elements["O"] = _short_phrase(obj, doc)
+                        elements["C"] = _short_phrase(acl_v, doc)
+                        svoc_matched = True
+                        break
+
+            # (4e) keep/make + NP(as adj.compound) + adj ("keep Elbaph safe")
+            if not svoc_matched and lemma in _SVOC_BASE_VERBS:
+                adj_c = next(
+                    (c for c in children if c.dep_ in ("oprd", "xcomp", "ccomp") and c.pos_ == "ADJ" and c.i > v.i + 1),
+                    None,
+                )
+                if adj_c is not None:
+                    pattern = "SVOC"
+                    obj_guess = dobjs[0] if dobjs else doc[v.i + 1]
+                    elements["O"] = _short_phrase(obj_guess, doc) if obj_guess.i < adj_c.i else doc[v.i + 1:adj_c.i].text.strip()
+                    elements["C"] = adj_c.text
+                    if adj_c.dep_ == "ccomp":
+                        absorbed_ccomp_ids.add(adj_c.i)
+                    svoc_matched = True
+
+            # 5) 第2文型 (SVC)
+            if not svoc_matched:
+                if acomp_attr and (lemma in _LINKING_VERBS or v.pos_ == "AUX" or not dobjs):
+                    pattern = "SVC"
+                    elements["C"] = _short_phrase(acomp_attr[0], doc)
+                elif oprds and not dobjs:
+                    pattern = "SVC"
+                    elements["C"] = _short_phrase(oprds[0], doc)
+                elif xcomps and not dobjs and lemma in ("seem", "appear", "prove", "turn"):
+                    pattern = "SVC"
+                    elements["C"] = _short_phrase(xcomps[0], doc)
+                # 6) 第3文型 (SVO)
+                elif dobjs or ccomps or xcomps:
+                    pattern = "SVO"
+                    o_tok = dobjs[0] if dobjs else (ccomps[0] if ccomps else xcomps[0])
+                    elements["O"] = _short_phrase(o_tok, doc)
+                # 7) 第1文型 (SV)
+                else:
+                    pattern = "SV"
+
+        if is_imperative:
+            pattern = "(S)" + pattern[1:] if pattern.startswith("S") else f"(S){pattern}"
+            elements.pop("S", None)
+
+        clause_by_head[outer.i] = {
+            "pattern": pattern,
+            "elements": elements,
+            "priority": _CLAUSE_PRIORITY.get(outer.dep_, 5),
+        }
+
+    return clause_by_head
+
+
 def _label_chunk(span) -> str:
     """チャンクの代表トークンから学習者向けの短い役割ラベルを付与する。"""
     toks = [t for t in span if not t.is_punct and not t.is_space]
@@ -782,18 +1163,25 @@ def split_chunks(doc, protected_spans: list[tuple[int, int]] | None = None) -> l
             merged_ranges.append((sp.start, sp.end))
 
     # 1語だけの孤立機能語チャンク (文頭の "But", "And", "So" 以外で短すぎる場合) は極端に細切れにならないよう調整
+    clause_map = _classify_clauses(doc)
     chunks: list[dict] = []
     for s, e in merged_ranges:
         sp = doc[s:e]
         txt = sp.text.strip()
         if not txt:
             continue
-        chunks.append({
+        item: dict[str, Any] = {
             "text": txt,
             "role": _label_chunk(sp),
             "start": s,
             "end": e,
-        })
+        }
+        in_chunk = [(clause_map[i]["priority"], i, clause_map[i]) for i in range(s, e) if i in clause_map]
+        if in_chunk:
+            _, _, best = min(in_chunk, key=lambda x: (x[0], x[1]))
+            item["pattern"] = best["pattern"]
+            item["elements"] = best["elements"]
+        chunks.append(item)
 
     return chunks
 
@@ -802,9 +1190,6 @@ def split_chunks(doc, protected_spans: list[tuple[int, int]] | None = None) -> l
 # 4. 文法解説 (18パターン決定的ルール検出)
 # ============================================================
 
-_CAUSATIVE_VERBS = {"let", "make", "have"}
-_PERCEPTION_VERBS = {"see", "watch", "hear", "feel", "notice", "observe"}
-_SVOC_VERBS = {"keep", "make", "leave", "find", "consider", "call", "paint", "drive", "render"}
 _MODAL_EXPLAIN = {
     "must": ("助動詞 must", "強い義務「〜しなければならない」または強い確信「〜に違いない」を表します。"),
     "should": ("助動詞 should", "助言・当然「〜すべきだ / 〜のはずだ」を表します。"),

@@ -823,7 +823,7 @@
         </div>`);
     }
 
-    if ((data.chunks?.length || 0) >= 2) {
+    if ((data.chunks?.length || 0) >= 2 || (data.chunks || []).some((ch) => Boolean(ch.pattern))) {
       const chHtml = UI.renderChunksInnerHtml(data.chunks, renderSentenceClickableWords);
       cards.push(`
         <div class="card">

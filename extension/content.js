@@ -1159,7 +1159,29 @@
       : "";
 
     if (data.text) {
-      const hasChunks = (data.chunks?.length || 0) >= 2;
+      const PATTERN_META = {
+        SV:   { name: "第1文型", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+        SVC:  { name: "第2文型", color: "#8fd4a4", bg: "#1f3328", border: "#315b43" },
+        SVO:  { name: "第3文型", color: "#9cc0ff", bg: "#1e2c44", border: "#34507e" },
+        SVOO: { name: "第4文型", color: "#f5c57a", bg: "#342b1c", border: "#6b542c" },
+        SVOC: { name: "第5文型", color: "#c9a6ff", bg: "#2d2240", border: "#553f7a" },
+      };
+      const renderChunkPatternBadge = (pattern, elements) => {
+        if (!pattern) return "";
+        const base = String(pattern).replace(/^\(S\)/, "S");
+        const meta = PATTERN_META[base] || PATTERN_META.SV;
+        const isImp = String(pattern).startsWith("(S)");
+        const label = `${pattern} (${isImp ? "命令文・" : ""}${meta.name})`;
+        const elemParts = [];
+        if (elements && typeof elements === "object") {
+          for (const k of ["S", "V", "O", "O1", "O2", "C"]) {
+            if (elements[k]) elemParts.push(`${k}=${elements[k]}`);
+          }
+        }
+        const title = elemParts.length ? `${label}: ${elemParts.join(" / ")}` : label;
+        return `<span title="${escapeHtml(title)}" style="display:inline-block;font-size:9px;font-weight:bold;padding:0 4px;border-radius:4px;margin-left:3px;color:${meta.color};background:${meta.bg};border:1px solid ${meta.border}">[${escapeHtml(pattern)}]</span>`;
+      };
+      const hasChunks = (data.chunks?.length || 0) >= 2 || (data.chunks || []).some((ch) => Boolean(ch.pattern));
       const chunkBtn = hasChunks
         ? `<button data-mra-chunk-toggle style="padding:1px 6px;border:1px solid #3a4254;border-radius:4px;background:#161b24;color:#9aa3b2;font-size:10px;cursor:pointer">チャンク区切り</button>`
         : "";
@@ -1169,6 +1191,7 @@
             `<span style="display:inline-block;margin:1px 0">` +
             `<span style="color:#e8eaed">${renderClickableText(ch.text)}</span>` +
             (ch.role ? `<span style="font-size:9px;color:#7f8ea3;margin-left:3px">[${escapeHtml(ch.role)}]</span>` : "") +
+            renderChunkPatternBadge(ch.pattern, ch.elements) +
             `</span>`
           ).join(` <span style="color:#e8762d;font-weight:bold">/</span> `) +
           `</div>`

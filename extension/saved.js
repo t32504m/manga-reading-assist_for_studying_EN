@@ -275,7 +275,9 @@
     const levelVal = st.minLevel || defaultMinLevel;
     const levelSelectHtml = `<select class="analysis-level-select" data-analysis-level="${escapeHtml(cardKey)}" title="表示レベル">${UI.renderLevelOptionsHtml(levelVal)}</select>`;
 
-    const hasChunks = (st.data?.chunks?.length || 0) >= 2;
+    const hasChunks =
+      (st.data?.chunks?.length || 0) >= 2 ||
+      (st.data?.chunks || []).some((ch) => Boolean(ch.pattern));
     const chunkToggleHtml = hasChunks
       ? `<button type="button" class="card-btn${st.showChunks ? " active" : ""}" data-toggle-chunks="${escapeHtml(cardKey)}">チャンク区切り</button>`
       : "";
