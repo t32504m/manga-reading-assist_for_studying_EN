@@ -23,8 +23,10 @@ import statistics
 import urllib.request
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from PIL import Image, ImageFilter, ImageOps
+if TYPE_CHECKING:
+    from PIL import Image
 
 # ============================================================
 # OCRエンジン設定
@@ -169,7 +171,7 @@ def _get_nlp():
     if _nlp is None:
         import spacy
         print("[annotator] spaCy モデルをロード中...")
-        _nlp = spacy.load("en_core_web_sm")
+        _nlp = spacy.load("en_core_web_sm", exclude=["ner"])
         print("[annotator] spaCy ロード完了")
     return _nlp
 
@@ -295,7 +297,7 @@ def _preprocess_for_ocr(img: Image.Image) -> Image.Image:
     OCR 精度向上のための前処理。
     小さい画像をアップスケールし、コントラストを軽く強調する。
     """
-    from PIL import ImageEnhance, ImageFilter
+    from PIL import Image, ImageEnhance, ImageFilter
     w, h = img.size
     # 縦が小さいほど大きくアップスケール
     if h < 48:
@@ -396,6 +398,7 @@ def _normalize_dark_outlined(rgb: Image.Image, gray_img: Image.Image) -> tuple[I
     通常の黒地白抜き文字（内部に黒画線が無い）は誤変換しない。
     """
     import numpy as np
+    from PIL import Image, ImageFilter
 
     gray = np.array(gray_img)
     rh, rw = gray.shape
@@ -445,6 +448,8 @@ def _prepare_surya_image(img: Image.Image) -> tuple[Image.Image, int]:
     """
     Surya OCR 用に小画像を拡大し、必要なら暗背景袋文字を白背景化し、周囲余白を付与する。
     """
+    from PIL import Image, ImageOps
+
     rgb = img.convert("RGB")
     w, h = rgb.size
     if w <= 0 or h <= 0:
@@ -605,8 +610,10 @@ _OCR_CONTRACTION_RE = re.compile(
     re.IGNORECASE,
 )
 _OCR_PRONOUN_CONTR_PIPE_RE = re.compile(r"(?<![A-Za-z0-9])\|(['’](?:m|ll|ve|d))\b", re.IGNORECASE)
+_OCR_PRONOUN_IM_NO_APO_RE = re.compile(r"(?<![A-Za-z0-9])\|M\b")
 _OCR_PRONOUN_CONTR_L_RE = re.compile(r"(?<![A-Za-z0-9])l(['’](?:M|LL|VE|D))\b")
 _OCR_STANDALONE_PIPE_RE = re.compile(r"(?<![A-Za-z0-9])\|(?![A-Za-z0-9])")
+_OCR_SPLIT_H_RE = re.compile(r"\b[A-Za-z0-9|]*(?:I-I|\|-\|)[A-Za-z0-9|-]*\b")
 
 
 def _preserve_ocr_case(orig: str, fixed: str) -> str:
@@ -617,7 +624,7 @@ def _preserve_ocr_case(orig: str, fixed: str) -> str:
     if orig[:1].isupper() and orig[1:].islower():
         return fixed.capitalize()
     alphas = [c for c in orig if c.isalpha()]
-    if alphas and sum(c.isupper() for c in alphas) > len(alphas) / 2:
+    if alphas and sum(c.isupper() for c in alphas) >= len(alphas) / 2:
         return fixed.upper()
     return fixed
 
@@ -637,28 +644,45 @@ def _is_known_dict_word(word_low: str, db) -> bool:
 
 
 def _repair_ocr_word(word: str, db, en_freq_fn) -> str:
-    if len(word) < 3:
+    has_pipe_plus = ("|" in word) or ("+" in word)
+    has_digit = any(c.isdigit() for c in word)
+    _upper_cnt = sum("A" <= c <= "Z" for c in word)
+    is_upper_l_confusable = (
+        "l" in word
+        and all(c.isupper() or c == "l" for c in word if c.isalpha())
+        and (_upper_cnt >= 2 or (word[0] == "l" and _upper_cnt >= 1))
+    )
+    if len(word) < 2 or (len(word) < 3 and not (is_upper_l_confusable or has_pipe_plus or has_digit)):
         return word
 
     low = word.lower()
-    has_pipe_plus = ("|" in low) or ("+" in low)
-    has_digit = any(c.isdigit() for c in low)
     has_alpha = any("a" <= c <= "z" for c in low)
     if not has_alpha:
         return word
 
-    # すでに辞書または一般英単語に存在する語・屈折語には一切触れない
-    if not has_digit and not has_pipe_plus:
-        if en_freq_fn(low) >= 2.0 or (db.available and db.has_entry(low)):
+    # すでに辞書または高頻度英単語に存在する語・屈折語には一切触れない
+    # (dict未収録で低頻度の文字誤読 CORNE -> COME 等のみ候補探索へ進める)
+    if not has_digit and not has_pipe_plus and not is_upper_l_confusable:
+        in_dict = db.available and db.has_entry(low)
+        zf_orig = en_freq_fn(low)
+        if in_dict or (zf_orig >= 3.5) or (not db.available and zf_orig >= 2.0):
             return word
         for suf in ("s", "es", "ed", "ing", "ly"):
             if low.endswith(suf) and len(low) - len(suf) >= 3:
                 stem = low[:-len(suf)]
-                if en_freq_fn(stem) >= 2.5 or (db.available and db.has_entry(stem)):
+                if (db.available and db.has_entry(stem)) or en_freq_fn(stem) >= 3.5 or (not db.available and en_freq_fn(stem) >= 2.5):
                     return word
 
     # word -> rank_score (順位比較用: li->u 視覚一致ボーナス含む)
     cands: dict[str, float] = {}
+
+    # 0) 全大文字語中の小文字 l -> I (THlS->THIS, WlTH->WITH, lNTO->INTO, lF->IF, WlLL->WILL)
+    if is_upper_l_confusable and not has_digit and not has_pipe_plus:
+        c = "".join("i" if ch == "l" else ch.lower() for ch in word)
+        if c.isalpha() and len(c) >= 2:
+            zf = en_freq_fn(c)
+            if zf >= 3.0 and _is_known_dict_word(c, db):
+                cands[c] = max(cands.get(c, 0.0), zf)
 
     # 1) 英数字・縦棒・プラス混在トークン (AB0UT, TH1S, TH|S, W|TH, WHA+)
     if has_digit or has_pipe_plus:
@@ -728,6 +752,36 @@ def repair_ocr_text(text: str) -> tuple[str, list[dict[str, str]]]:
 
     step1 = _OCR_PRONOUN_CONTR_PIPE_RE.sub(_sub_pron_contr, step1)
     step1 = _OCR_PRONOUN_CONTR_L_RE.sub(_sub_pron_contr, step1)
+
+    def _sub_im_no_apo(m: re.Match) -> str:
+        orig = m.group(0)
+        repairs.append({"from": orig, "to": "I'M"})
+        return "I'M"
+
+    step1 = _OCR_PRONOUN_IM_NO_APO_RE.sub(_sub_im_no_apo, step1)
+
+    def _sub_split_h(m: re.Match) -> str:
+        orig = m.group(0)
+        if not any("A" <= ch <= "Z" for ch in orig):
+            return orig
+        parts = [p for p in orig.split("-") if p]
+        if len(parts) >= 2 and all(
+            len(p) >= 3 and _en_freq(p.lower()) >= 4.0 and _is_known_dict_word(p.lower(), db)
+            for p in parts
+        ):
+            return orig
+        cand = orig.replace("I-I", "H").replace("|-|", "H").replace("|", "I").translate(_OCR_DIGIT_MAP_I)
+        if not cand.isalpha() or len(cand) < 3:
+            return orig
+        c_low = cand.lower()
+        if _en_freq(c_low) >= 3.0 and _is_known_dict_word(c_low, db):
+            fixed = _preserve_ocr_case(orig, c_low)
+            if fixed != orig:
+                repairs.append({"from": orig, "to": fixed})
+            return fixed
+        return orig
+
+    step1 = _OCR_SPLIT_H_RE.sub(_sub_split_h, step1)
 
     if any("a" <= c.lower() <= "z" for c in step1):
         def _sub_pipe(m: re.Match) -> str:
@@ -1248,9 +1302,11 @@ def preload(on_progress=None) -> None:
         db = get_dict()
         if db.available:
             _ja_freq("テスト")
+            db.get_common_phrases_map()
             print(f"[annotator] 統合辞書 SQLite ロード完了: {db.stats()}")
         else:
             _get_ejdict()
+            _get_phrasal_dict()
 
     def _warmup_matchers():
         import linguistic
@@ -1260,7 +1316,6 @@ def preload(on_progress=None) -> None:
         (ocr_name,        ocr_fn,         None),
         ("spaCy",         _get_nlp,       "4/4: spaCy・辞書・句動詞マッチャー準備中..."),
         ("統合辞書",       _warmup_dict,   None),
-        ("句動詞辞書",     _get_phrasal_dict, None),
         ("言語解析マッチャー", _warmup_matchers, None),
     ]
     failed = []

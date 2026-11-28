@@ -1,2 +1,2 @@
 @echo off
-"%~dp0venv\Scripts\python.exe" "%~dp0native_host.py"
+"%~dp0venv\Scripts\python.exe" -u "%~dp0native_host.py"

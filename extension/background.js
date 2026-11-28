@@ -83,6 +83,157 @@ async function checkHealth(backend, timeoutMs = 1000) {
   }
 }
 
+async function isHttpBackendAlive(backend, timeoutMs = 350) {
+  const h = await checkHealth(backend, timeoutMs);
+  return !!(h && h.status === "ok");
+}
+
+// ---- 軽量 Native Bridge (OCR/PyTorch 重サーバーなしで辞書・NLP解析・LLMを実行) ----
+const BRIDGE_IDLE_MS = 180000;
+let bgBridgePort = null;
+let bgBridgeInitPromise = null;
+let bgBridgeSeq = 0;
+let bgBridgeIdleTimer = null;
+const bgBridgePending = new Map();
+
+function _resetBgBridgeIdle() {
+  if (bgBridgeIdleTimer) clearTimeout(bgBridgeIdleTimer);
+  bgBridgeIdleTimer = setTimeout(() => {
+    _clearBgBridge("Native Bridge アイドル終了");
+  }, BRIDGE_IDLE_MS);
+}
+
+function _clearBgBridge(errMsg) {
+  if (bgBridgeIdleTimer) {
+    clearTimeout(bgBridgeIdleTimer);
+    bgBridgeIdleTimer = null;
+  }
+  const port = bgBridgePort;
+  bgBridgePort = null;
+  bgBridgeInitPromise = null;
+  if (port) {
+    try { port.disconnect(); } catch (_) {}
+  }
+  for (const [, p] of bgBridgePending.entries()) {
+    clearTimeout(p.timer);
+    p.reject(new Error(errMsg || "Native Bridge 接続が終了しました"));
+  }
+  bgBridgePending.clear();
+}
+
+function ensureBgBridge() {
+  if (bgBridgePort) {
+    _resetBgBridgeIdle();
+    return Promise.resolve(bgBridgePort);
+  }
+  if (bgBridgeInitPromise) return bgBridgeInitPromise;
+  if (!chrome.runtime?.connectNative) {
+    return Promise.resolve(null);
+  }
+  bgBridgeInitPromise = new Promise((resolve) => {
+    let port;
+    try {
+      port = chrome.runtime.connectNative(NATIVE_HOST);
+    } catch (_) {
+      bgBridgeInitPromise = null;
+      resolve(null);
+      return;
+    }
+    const initId = ++bgBridgeSeq;
+    const initTimer = setTimeout(() => {
+      bgBridgePending.delete(initId);
+      _clearBgBridge("Native Bridge handshake timeout");
+      resolve(null);
+    }, 3000);
+
+    bgBridgePending.set(initId, {
+      resolve: (resp) => {
+        clearTimeout(initTimer);
+        if (resp && resp.ok) {
+          bgBridgePort = port;
+          _resetBgBridgeIdle();
+          resolve(port);
+        } else {
+          _clearBgBridge("bridge_init failed");
+          resolve(null);
+        }
+      },
+      reject: () => {
+        clearTimeout(initTimer);
+        resolve(null);
+      },
+      timer: initTimer,
+    });
+
+    port.onMessage.addListener((msg) => {
+      const id = msg?.id;
+      if (id !== undefined && bgBridgePending.has(id)) {
+        const entry = bgBridgePending.get(id);
+        bgBridgePending.delete(id);
+        clearTimeout(entry.timer);
+        entry.resolve(msg);
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      const msg = chrome.runtime.lastError?.message || "disconnected";
+      _clearBgBridge(msg);
+    });
+
+    try {
+      port.postMessage({ id: initId, action: "bridge_init" });
+    } catch (_) {
+      clearTimeout(initTimer);
+      _clearBgBridge("postMessage failed");
+      resolve(null);
+    }
+  });
+  return bgBridgeInitPromise;
+}
+
+async function bridgeCall(action, payload = {}, timeoutMs = 15000) {
+  const port = await ensureBgBridge();
+  if (!port) {
+    throw new Error("軽量ブリッジに接続できません (install_autostart.bat を確認してください)");
+  }
+  _resetBgBridgeIdle();
+  const id = ++bgBridgeSeq;
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      bgBridgePending.delete(id);
+      reject(new Error(`軽量ブリッジ応答タイムアウト (${action})`));
+    }, timeoutMs);
+    bgBridgePending.set(id, {
+      resolve: (resp) => {
+        clearTimeout(timer);
+        _resetBgBridgeIdle();
+        if (resp && resp.ok) {
+          resolve({ ok: true, data: resp.data });
+        } else {
+          resolve({
+            ok: false,
+            error: resp?.error || "Bridge error",
+            setup_guide: resp?.setup_guide || null,
+          });
+        }
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+      timer,
+    });
+    try {
+      port.postMessage({ id, action, ...payload });
+    } catch (e) {
+      clearTimeout(timer);
+      bgBridgePending.delete(id);
+      _clearBgBridge(String(e?.message || e));
+      reject(e);
+    }
+  });
+}
+
 function sendNative(message) {
   return new Promise((resolve, reject) => {
     try {
@@ -629,6 +780,74 @@ async function fetchWords(tabId, region, minLevelOverride) {
   }
 }
 
+async function parseHttpError(res) {
+  let detail = `HTTP ${res.status}`;
+  let setupGuide = null;
+  try {
+    const err = await res.json();
+    if (err && err.detail) detail = err.detail;
+    if (err && err.setup_guide) setupGuide = err.setup_guide;
+  } catch (_) {}
+  const wrapped = new Error(detail);
+  wrapped.setupGuide = setupGuide;
+  return wrapped;
+}
+
+async function callHttpOrBridge({
+  httpPath,
+  httpMethod = "POST",
+  body = null,
+  httpProbeMs = 350,
+  httpTimeoutMs = 0,
+  signal = null,
+  bridgeAction,
+  bridgePayload = {},
+  bridgeTimeoutMs = 15000,
+  defaultError = "通信エラー",
+}) {
+  const backend = await getBackendUrl();
+  if (await isHttpBackendAlive(backend, httpProbeMs)) {
+    let ac = null;
+    let timer = null;
+    let fetchSignal = signal;
+    if (httpTimeoutMs > 0) {
+      ac = new AbortController();
+      if (signal) {
+        if (signal.aborted) ac.abort();
+        else signal.addEventListener("abort", () => ac.abort(), { once: true });
+      }
+      timer = setTimeout(() => ac.abort(), httpTimeoutMs);
+      fetchSignal = ac.signal;
+    }
+    try {
+      const opts = { method: httpMethod };
+      if (fetchSignal) opts.signal = fetchSignal;
+      if (body !== null && httpMethod !== "GET" && httpMethod !== "HEAD") {
+        opts.headers = { "Content-Type": "application/json" };
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(`${backend}${httpPath}`, opts);
+      if (!res.ok) {
+        throw await parseHttpError(res);
+      }
+      return await res.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const br = await bridgeCall(bridgeAction, bridgePayload, bridgeTimeoutMs);
+  if (signal?.aborted) {
+    throw Object.assign(new Error("aborted"), { name: "AbortError" });
+  }
+  if (!br.ok) {
+    const wrapped = new Error(br.error || defaultError);
+    wrapped.setupGuide = br.setup_guide || null;
+    throw wrapped;
+  }
+  return br.data;
+}
+
 async function fetchWordsVlm(tabId, payload) {
   if (!payload?.crop) return;
   try {
@@ -655,16 +874,7 @@ async function fetchWordsVlm(tabId, payload) {
       }),
     });
     if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      let setupGuide = null;
-      try {
-        const err = await res.json();
-        if (err && err.detail) detail = err.detail;
-        if (err && err.setup_guide) setupGuide = err.setup_guide;
-      } catch (_) {}
-      const wrapped = new Error(detail);
-      wrapped.setupGuide = setupGuide;
-      throw wrapped;
+      throw await parseHttpError(res);
     }
     const data = await res.json();
     data.min_level = minLevel;
@@ -683,20 +893,21 @@ async function fetchWordsVlm(tabId, payload) {
 
 async function lookupWord(tabId, payload) {
   try {
-    const backend = await getBackendUrl();
-    const res = await fetch(`${backend}/lookup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ word: payload.word, context: payload.context || "" }),
+    const reqBody = { word: payload.word, context: payload.context || "" };
+    const data = await callHttpOrBridge({
+      httpPath: "/lookup",
+      body: reqBody,
+      bridgeAction: "dict_lookup",
+      bridgePayload: reqBody,
+      bridgeTimeoutMs: 5000,
+      defaultError: "辞書検索エラー",
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
     data.region_id = payload.region_id;
     await sendToTab(tabId, { type: "MRA_LOOKUP_RESULT", data });
   } catch (e) {
     await sendToTab(tabId, {
       type: "MRA_LOOKUP_RESULT",
-      data: { region_id: payload.region_id, word: payload.word, error: String(e) },
+      data: { region_id: payload.region_id, word: payload.word, error: String(e?.message || e) },
     });
   }
 }
@@ -704,38 +915,53 @@ async function lookupWord(tabId, payload) {
 async function analyzeCombinedText(tabId, payload) {
   try {
     const backend = await getBackendUrl();
-    const ready = await waitUntilOcrReady(tabId, backend, payload.region_id);
-    if (!ready.ok) {
-      await sendToTab(tabId, {
-        type: "MRA_WORDS",
-        data: { region_id: payload.region_id, text: payload.text || "", words: [], phrasal_verbs: [], held: [], error: ready.error },
-      });
-      return;
-    }
     const st = await chrome.storage.sync.get(["minLevel", "showBasicGrammar"]);
     let minLevel = payload.minLevel;
     if (!minLevel) {
       minLevel = st.minLevel || "B1";
     }
-    const res = await fetch(`${backend}/analyze_text`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+
+    let data;
+    const httpUp = (activeStartup && !activeStartup.aborted) || (await isHttpBackendAlive(backend, 350));
+    if (httpUp) {
+      const ready = await waitUntilOcrReady(tabId, backend, payload.region_id);
+      if (!ready.ok) {
+        await sendToTab(tabId, {
+          type: "MRA_WORDS",
+          data: { region_id: payload.region_id, text: payload.text || "", words: [], phrasal_verbs: [], held: [], error: ready.error },
+        });
+        return;
+      }
+      const res = await fetch(`${backend}/analyze_text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: payload.text,
+          min_level: minLevel,
+          region_id: payload.region_id,
+          show_basic_grammar: st.showBasicGrammar ? true : null,
+        }),
+      });
+      if (!res.ok) throw await parseHttpError(res);
+      data = await res.json();
+    } else {
+      const br = await bridgeCall("analyze_text", {
         text: payload.text,
         min_level: minLevel,
         region_id: payload.region_id,
         show_basic_grammar: st.showBasicGrammar ? true : null,
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+      }, 20000);
+      if (!br.ok) throw new Error(br.error || "テキスト解析エラー");
+      data = br.data;
+    }
+
     data.min_level = minLevel;
     data.merged_ids = payload.merged_ids;
     await sendToTab(tabId, { type: "MRA_WORDS", data });
   } catch (e) {
     await sendToTab(tabId, {
       type: "MRA_WORDS",
-      data: { region_id: payload.region_id, text: payload.text || "", words: [], phrasal_verbs: [], held: [], error: String(e) },
+      data: { region_id: payload.region_id, text: payload.text || "", words: [], phrasal_verbs: [], held: [], error: String(e?.message || e) },
     });
   }
 }
@@ -746,34 +972,24 @@ async function askQuestion(tabId, payload) {
   const ctrl = new AbortController();
   activeAskControllers.set(requestId, ctrl);
   try {
-    const backend = await getBackendUrl();
-    const res = await fetch(`${backend}/ask`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        region_id: payload.region_id,
-        request_id: requestId,
-        text: payload.text,
-        question,
-        context: payload.context || "",
-        translation: payload.translation || "",
-        history: payload.history || [],
-      }),
+    const reqBody = {
+      region_id: payload.region_id,
+      request_id: requestId,
+      text: payload.text,
+      question,
+      context: payload.context || "",
+      translation: payload.translation || "",
+      history: payload.history || [],
+    };
+    const data = await callHttpOrBridge({
+      httpPath: "/ask",
+      body: reqBody,
       signal: ctrl.signal,
+      bridgeAction: "ask",
+      bridgePayload: reqBody,
+      bridgeTimeoutMs: 95000,
+      defaultError: "質問エラー",
     });
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      let setupGuide = null;
-      try {
-        const err = await res.json();
-        if (err && err.detail) detail = err.detail;
-        if (err && err.setup_guide) setupGuide = err.setup_guide;
-      } catch (_) {}
-      const wrapped = new Error(detail);
-      wrapped.setupGuide = setupGuide;
-      throw wrapped;
-    }
-    const data = await res.json();
     data.question = question;
     data.request_id = data.request_id || requestId;
     await sendToTab(tabId, { type: "MRA_ASK_RESULT", data });
@@ -811,44 +1027,38 @@ async function cancelAsk(requestId) {
   }
   try {
     const backend = await getBackendUrl();
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 1500);
-    await fetch(`${backend}/ask/cancel`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ request_id: requestId }),
-      signal: ac.signal,
-    });
-    clearTimeout(timer);
+    if (await isHttpBackendAlive(backend, 250)) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 1500);
+      await fetch(`${backend}/ask/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: requestId }),
+        signal: ac.signal,
+      });
+      clearTimeout(timer);
+    } else if (bgBridgePort) {
+      await bridgeCall("cancel_ask", { request_id: requestId }, 2000);
+    }
   } catch (_) {}
 }
 
 async function fetchTranslation(tabId, payload) {
   try {
-    const backend = await getBackendUrl();
-    const res = await fetch(`${backend}/translate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        region_id: payload.region_id,
-        text: payload.text,
-        context: payload.context || "",
-        form: payload.form || "plain",
-      }),
+    const reqBody = {
+      region_id: payload.region_id,
+      text: payload.text,
+      context: payload.context || "",
+      form: payload.form || "plain",
+    };
+    const data = await callHttpOrBridge({
+      httpPath: "/translate",
+      body: reqBody,
+      bridgeAction: "translate",
+      bridgePayload: reqBody,
+      bridgeTimeoutMs: 60000,
+      defaultError: "翻訳エラー",
     });
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      let setupGuide = null;
-      try {
-        const err = await res.json();
-        if (err && err.detail) detail = err.detail;
-        if (err && err.setup_guide) setupGuide = err.setup_guide;
-      } catch (_) {}
-      const wrapped = new Error(detail);
-      wrapped.setupGuide = setupGuide;
-      throw wrapped;
-    }
-    const data = await res.json();
     await sendToTab(tabId, { type: "MRA_TRANSLATION", data });
   } catch (e) {
     await sendToTab(tabId, {
@@ -859,14 +1069,219 @@ async function fetchTranslation(tabId, payload) {
 }
 
 // ============================================================
+// Webページ選択テキスト解析・サーバーレス単語帳保存 (右クリックメニュー)
+// ============================================================
+
+async function getSelectionTextFromTab(tabId) {
+  if (!tabId) return "";
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => (window.getSelection ? String(window.getSelection() || "") : "").trim(),
+    });
+    return String(res?.[0]?.result || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+async function getSelectionSentenceFromTab(tabId, selectedText) {
+  if (!tabId || !selectedText) return "";
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [selectedText],
+      func: (selStr) => {
+        const sel = window.getSelection ? window.getSelection() : null;
+        const node = sel && sel.anchorNode;
+        const block = node ? (node.nodeType === 3 ? node.parentElement : node)?.closest?.("p,li,div,blockquote,td,span") || node : null;
+        const full = String((block && block.textContent) || (node && node.textContent) || "").replace(/\s+/g, " ").trim();
+        if (!full || full.length <= selStr.length + 4) return "";
+        const idx = full.toLowerCase().indexOf(selStr.toLowerCase());
+        if (idx < 0) return full.slice(0, 220);
+        // 文境界の目安で前後に切り出す
+        const before = full.slice(Math.max(0, idx - 140), idx);
+        const after = full.slice(idx + selStr.length, idx + selStr.length + 140);
+        const startCut = Math.max(before.lastIndexOf(". "), before.lastIndexOf("? "), before.lastIndexOf("! "));
+        const pre = startCut >= 0 ? before.slice(startCut + 2) : before;
+        const mEnd = after.search(/[.!?](?:\s|$)/);
+        const post = mEnd >= 0 ? after.slice(0, mEnd + 1) : after;
+        return (pre + full.slice(idx, idx + selStr.length) + post).trim().slice(0, 260);
+      },
+    });
+    return String(res?.[0]?.result || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function classifySelectionKind(clean) {
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 1 && clean.length <= 45) return "word";
+  if (words.length <= 4 && clean.length <= 50 && !/[.!?]$/.test(clean)) return "idiom";
+  return "sentence";
+}
+
+async function showPageToast(tabId, text, kind = "ok", ms = 2400) {
+  if (!tabId) return;
+  try {
+    await ensureContentScript(tabId);
+    await sendToTab(tabId, { type: "MRA_TOAST", text, kind, ms });
+  } catch (_) {}
+}
+
+async function saveSelectionServerless(tab, rawText) {
+  let clean = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!clean && tab?.id) {
+    clean = (await getSelectionTextFromTab(tab.id)).replace(/\s+/g, " ").trim();
+  }
+  if (!clean) {
+    if (tab?.id) await showPageToast(tab.id, "保存するテキストを選択してください", "info", 1800);
+    return;
+  }
+
+  let kind = classifySelectionKind(clean);
+  let term = clean;
+  let ja = "";
+  let level = "";
+  let sentence = "";
+
+  if (tab?.id && kind !== "sentence") {
+    sentence = await getSelectionSentenceFromTab(tab.id, clean);
+  }
+
+  // 辞書がすぐ使えれば意味・レベルを補完し、未起動・失敗時も完全サーバーレスで即保存する
+  if (kind !== "sentence") {
+    try {
+      const lk = await callHttpOrBridge({
+        httpPath: "/lookup",
+        body: { word: clean, context: sentence || "" },
+        httpProbeMs: 250,
+        httpTimeoutMs: 1000,
+        bridgeAction: "dict_lookup",
+        bridgePayload: { word: clean, context: sentence || "" },
+        bridgeTimeoutMs: 1200,
+        defaultError: "辞書検索エラー",
+      });
+      if (lk) {
+        if (lk.lemma && kind === "word") term = String(lk.lemma).trim() || term;
+        if (lk.ja) ja = String(lk.ja).trim();
+        if (lk.level && lk.level !== "unknown" && lk.level !== "phrase") level = String(lk.level).trim();
+      }
+    } catch (_) {
+      // 完全サーバーレス保存のため無視して続行
+    }
+  }
+
+  const normalizedKey = term.trim().toLowerCase();
+  const id = `${kind}:${normalizedKey}`;
+  const { savedItems = [] } = await chrome.storage.local.get("savedItems");
+  const idx = savedItems.findIndex((x) => x.id === id);
+  const newItem = {
+    id,
+    kind,
+    term: term.trim(),
+    ja,
+    level,
+    sentence,
+    savedAt: Date.now(),
+  };
+  if (idx >= 0) {
+    const prev = savedItems[idx];
+    savedItems.splice(idx, 1);
+    savedItems.unshift({
+      ...prev,
+      ja: newItem.ja || prev.ja || "",
+      level: newItem.level || prev.level || "",
+      sentence: newItem.sentence || prev.sentence || "",
+      savedAt: Date.now(),
+    });
+  } else {
+    savedItems.unshift(newItem);
+  }
+  await chrome.storage.local.set({ savedItems });
+
+  if (tab?.id) {
+    const preview = term.slice(0, 28);
+    const msg = ja
+      ? `★ 保存しました: ${preview} — ${ja.slice(0, 24)}`
+      : `★ 保存しました (サーバー不要): ${preview}`;
+    await showPageToast(tab.id, msg, "ok", 2500);
+  }
+}
+
+async function analyzeSelectionOnTab(tab, rawText) {
+  if (!tab?.id) return;
+  let clean = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!clean) {
+    clean = (await getSelectionTextFromTab(tab.id)).replace(/\s+/g, " ").trim();
+  }
+  if (!clean) {
+    await showPageToast(tab.id, "解析するテキストを選択してください", "info", 1800);
+    return;
+  }
+  try {
+    await ensureContentScript(tab.id);
+    await sendToTab(tab.id, { type: "MRA_ANALYZE_SELECTION", text: clean });
+  } catch (e) {
+    console.warn("analyzeSelectionOnTab failed:", e);
+  }
+}
+
+function setupContextMenus() {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "mra_analyze_selection",
+      title: "📖 「%s」を解析 (単語・熟語・文法)",
+      contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
+      id: "mra_open_dict_selection",
+      title: "🌳 「%s」を辞書・派生語ツリーで開く",
+      contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
+      id: "mra_save_selection",
+      title: "★ 「%s」を単語帳に保存 (サーバー不要)",
+      contexts: ["selection"],
+    });
+  });
+}
+
+// ============================================================
 // イベントリスナー
 // ============================================================
+
+chrome.runtime.onInstalled.addListener(() => {
+  setupContextMenus();
+});
+chrome.runtime.onStartup.addListener(() => {
+  setupContextMenus();
+});
+
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    const sel = String(info.selectionText || "").trim();
+    if (info.menuItemId === "mra_analyze_selection" && tab) {
+      analyzeSelectionOnTab(tab, sel);
+    } else if (info.menuItemId === "mra_open_dict_selection") {
+      const w = sel.replace(/\s+/g, " ").trim();
+      const url = chrome.runtime.getURL("dict.html") + (w ? `?word=${encodeURIComponent(w)}` : "");
+      chrome.tabs.create({ url });
+    } else if (info.menuItemId === "mra_save_selection") {
+      saveSelectionServerless(tab, sel);
+    }
+  });
+}
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === "analyze-page") analyze(tab);
   if (command === "clear-overlay") clearOverlay(tab);
   if (command === "toggle-mode") toggleMode(tab);
   if (command === "select-region") startSelectRegion(tab);
+  if (command === "analyze-selection") analyzeSelectionOnTab(tab, "");
+  if (command === "save-selection") saveSelectionServerless(tab, "");
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -927,13 +1342,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     if (msg.type === "MRA_GET_LLM_STATUS") {
       try {
-        const backend = await getBackendUrl();
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), 2500);
-        const res = await fetch(`${backend}/llm/status`, { signal: ac.signal });
-        clearTimeout(timer);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        sendResponse(await res.json());
+        sendResponse(await callHttpOrBridge({
+          httpPath: "/llm/status",
+          httpMethod: "GET",
+          httpTimeoutMs: 2500,
+          bridgeAction: "llm_status",
+          bridgePayload: {},
+          bridgeTimeoutMs: 3500,
+          defaultError: "LLM状態確認エラー",
+        }));
       } catch (e) {
         sendResponse({ ready: false, error: String(e?.message || e) });
       }

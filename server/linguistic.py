@@ -66,7 +66,7 @@ _LITERAL_VERB_PREP_BLOCKLIST = {
     "wait for", "ask for", "ask about", "think about", "know about",
     "hear about", "talk about", "read about", "write about", "dream about",
     "care for", "belong to", "arrive at", "arrive in", "leave for",
-    "return to", "move to", "protect from", "save from", "keep in", "put in",
+    "return to", "move to", "lead to", "protect from", "save from", "keep in", "put in",
 }
 
 # テンプレート型イディオム (所有格スロット one's を許容)
@@ -199,6 +199,8 @@ def _ensure_matchers(nlp) -> tuple[Any, Any, dict[str, str]]:
             continue
         words = ph.split()
         if len(words) < 2:
+            continue
+        if ph in _LITERAL_VERB_PREP_BLOCKLIST:
             continue
         # 単純な2語句動詞 (verb + particle) は依存構造検出に任せる
         # ただし come on, shut up, manage to, tend to 等 (to不定詞を取るものや定型表現) は PhraseMatcher にも入れる
@@ -385,6 +387,14 @@ def extract_expressions(doc, nlp) -> tuple[list[dict], set[int], list[tuple[int,
                 if child.dep_ == "prep" and verb_has_dobj and child.i > token.i + 1:
                     continue
                 if phrase2 in _LITERAL_VERB_PREP_BLOCKLIST:
+                    continue
+                # VN_P コロケーション ("burst into flames", "fall into a trap" 等) が成立するなら上位のコロケーション側へ譲る
+                colloc_db_c = _get_colloc_db()
+                if any(
+                    ("VN_P", phrase2, pobj.lemma_.lower()) in colloc_db_c
+                    for pobj in child.children
+                    if pobj.dep_ == "pobj" and pobj.pos_ == "NOUN"
+                ):
                     continue
                 hit = db.lookup_phrasal_verb(phrase2)
                 if not (hit and (hit.get("ja") or hit.get("en"))):
@@ -906,9 +916,21 @@ def explain_grammar(
         if not is_modal_perf and tok.pos_ == "VERB" and tok.tag_ == "VBN" and "have" in aux_lemmas and "be" not in aux_lemmas:
             have_tok = next(c for c in aux_list if c.lemma_.lower() == "have")
             is_if_subjunctive = tok.dep_ == "advcl" and any(c.lower_ == "if" and c.dep_ == "mark" for c in children)
+            has_inv_subj = (
+                tok.dep_ == "advcl"
+                and have_tok.lower_ == "had"
+                and (
+                    have_tok.i == 0
+                    or any(c.dep_ == "nsubj" and have_tok.i < c.i < tok.i for c in children)
+                )
+                and any(
+                    c.dep_ == "aux" and c.tag_ == "MD" and c.lower_ in ("would", "could", "might", "'d")
+                    for c in tok.head.children
+                )
+            )
             span_lo = min(c.i for c in aux_list)
             if (have_tok.tag_ == "VBD" or have_tok.lower_ == "had"):
-                if not is_if_subjunctive:
+                if not is_if_subjunctive and not has_inv_subj:
                     _add("past_perfect", "過去完了形", doc[span_lo:tok.i + 1].text,
                          "「had + 過去分詞」で、過去のある時点よりさらに前の出来事（大過去・完了・経験）を表します。")
             else:
@@ -922,10 +944,10 @@ def explain_grammar(
             auxpass = [c for c in children if c.dep_ == "auxpass"]
             if auxpass:
                 span_lo = min(c.i for c in aux_list)
-                if any(c.lemma_.lower() == "get" for c in auxpass):
+                if any(c.lemma_.lower() in ("get", "getting") or c.lower_.startswith("get") for c in auxpass):
                     _add("passive_get", "get 受動態", doc[span_lo:tok.i + 1].text,
                          "「get + 過去分詞」は口語的な受動態で、状態への変化や被害・出来事のニュアンス（〜される / 〜してしまう）を強調します。")
-                else:
+                elif not (tok.lower_ == "done" and "what's done is done" in exprs):
                     _add("passive", "受動態 (be + 過去分詞)", doc[span_lo:tok.i + 1].text,
                          "「be動詞 + 過去分詞」で「〜される / 〜されている」という受け身を表します。")
             elif tok.dep_ == "acomp" and tok.head.lemma_.lower() == "get":
@@ -998,6 +1020,7 @@ def explain_grammar(
         # ------------------------------------------------------------
         if tok.pos_ == "VERB" and tok.lemma_.lower() in (_CAUSATIVE_VERBS | {"help"}):
             ccomp_or_xcomp = [c for c in children if c.dep_ in ("ccomp", "xcomp") and c.pos_ in ("VERB", "AUX")]
+            matched_causative = False
             for comp in ccomp_or_xcomp:
                 # 原形不定詞 (to なし、または help の場合は to ありも可)
                 has_to = any(gc.lower_ == "to" and gc.dep_ == "aux" for gc in comp.children)
@@ -1005,6 +1028,7 @@ def explain_grammar(
                 has_dobj = any(c.dep_ == "dobj" for c in children)
                 if (comp_subj or has_dobj) and (not has_to or tok.lemma_.lower() == "help"):
                     if comp.tag_ in ("VB", "VBP"):
+                        matched_causative = True
                         vname = tok.lemma_.lower()
                         span_txt = doc[tok.i:comp.i + 1].text
                         if vname == "let":
@@ -1019,6 +1043,16 @@ def explain_grammar(
                         elif vname == "have":
                             _add("causative_have", "使役動詞 have + O + 原形", span_txt,
                                  "「have + 目的語 + 動詞の原形」で「Oに〜してもらう / させる」を表します。")
+            # 関係詞節などで dobj が長くなり spaCy が後続の句動詞 ("power up") を関係節内へ誤吸着した場合の救済
+            if not matched_causative and tok.lemma_.lower() == "help":
+                dobj_tok = next((c for c in children if c.dep_ == "dobj"), None)
+                if dobj_tok is not None and any(gc.dep_ == "relcl" for gc in dobj_tok.subtree):
+                    sub_end = max(t.i for t in dobj_tok.subtree)
+                    for cand in doc[dobj_tok.i + 1:sub_end + 1]:
+                        if any(gc.dep_ == "prt" for gc in cand.children) and not any(gc.dep_ in ("aux", "nsubj") for gc in cand.children):
+                            _add("causative_help", "help + O + (to) 原形", f"{tok.text} ... {cand.text}",
+                                 "「help + 目的語 + (to) 原形」で「Oが〜するのを助ける」を表します（間に長い修飾語句が挟まっています）。")
+                            break
 
         # ------------------------------------------------------------
         # 9. 知覚動詞 (see / hear / watch / feel + O + 原形 / -ing)
@@ -1081,18 +1115,18 @@ def explain_grammar(
                              "先行詞を含む関係代名詞 what で「〜すること / 〜するもの」というかたまり（名詞節）を作ります。")
 
         # ------------------------------------------------------------
-        # 13. 間接疑問文 (動詞/前置詞の目的語になる wh + S + V)
+        # 13. 間接疑問文 (wh + S + V / wh + to V)
         # ------------------------------------------------------------
-        if tok.lower_ in ("how", "why", "where", "when", "who", "whether") and tok.head.dep_ in ("ccomp", "pcomp"):
+        if tok.lower_ in ("how", "why", "where", "when", "who", "whether") and tok.head.dep_ in ("ccomp", "pcomp", "xcomp"):
             parent_v = tok.head.head
-            if parent_v.pos_ in ("VERB", "ADJ", "ADP"):
+            if parent_v.pos_ in ("VERB", "ADJ", "ADP") and tok.i > parent_v.i:
                 sub_toks = sorted(tok.head.subtree, key=lambda t: t.i)
                 span_txt = doc[tok.i:min(sub_toks[-1].i + 1, tok.i + 8)].text
-                _add("indirect_question", "間接疑問文 (wh + S + V)", span_txt,
-                     f"疑問詞「{tok.text}」の後に平叙文の語順（S + V）が続き、「〜か（ということ）」という名詞節になっています。")
+                _add("indirect_question", "間接疑問文 (wh + S + V / to V)", span_txt,
+                     f"疑問詞「{tok.text}」の後に平叙文の語順（S + V）や不定詞（to V）が続き、「〜するか / 〜すべきか」という名詞節になっています。")
 
         # ------------------------------------------------------------
-        # 14. 条件文・仮定法 (if 節)
+        # 14. 条件文・仮定法 (if 節 / 倒置 Had S Vpp)
         # ------------------------------------------------------------
         if tok.lower_ == "if" and tok.dep_ == "mark" and tok.head.dep_ == "advcl":
             cond_v = tok.head
@@ -1110,6 +1144,22 @@ def explain_grammar(
             else:
                 _add("conditional_if", "条件節 (if)", span_txt,
                      "「if + S + V」で条件「もし〜なら」を表します。時・条件の副詞節内では未来のことも現在形で表します。")
+        elif (
+            tok.dep_ == "advcl"
+            and tok.tag_ == "VBN"
+            and not any(c.dep_ == "mark" for c in children)
+        ):
+            had_aux = [c for c in aux_list if c.lower_ == "had"]
+            if had_aux and (
+                had_aux[0].i == 0
+                or any(c.dep_ == "nsubj" and had_aux[0].i < c.i < tok.i for c in children)
+            ):
+                main_modals = [c.lower_ for c in tok.head.children if c.dep_ == "aux" and c.tag_ == "MD"]
+                if any(m in ("would", "could", "might", "'d") for m in main_modals):
+                    cond_sub = sorted(tok.subtree, key=lambda t: t.i)
+                    span_txt = doc[had_aux[0].i:min(cond_sub[-1].i + 1, had_aux[0].i + 9)].text
+                    _add("subjunctive_past_perfect", "仮定法過去完了 (if 省略の倒置)", span_txt,
+                         "「Had + S + 過去分詞 ...」は「If S had + 過去分詞」から if を省略した倒置で、過去の事実に反する仮定を表します。")
 
         # ------------------------------------------------------------
         # 15. 前置詞 + 動名詞 (prep + V-ing)
@@ -1149,7 +1199,8 @@ def explain_grammar(
         if tok.pos_ == "VERB" and tok.tag_ in ("VBG", "VBN") and tok.dep_ in ("advcl", "acl"):
             has_mark = any(c.dep_ == "mark" for c in children)
             has_aux = bool(aux_list)
-            if not has_mark and not has_aux:
+            is_going_to = tok.lemma_.lower() == "go" and any(c.dep_ == "xcomp" for c in children)
+            if not has_mark and not has_aux and not is_going_to:
                 sub = sorted(tok.subtree, key=lambda t: t.i)
                 span_txt = doc[tok.i:min(sub[-1].i + 1, tok.i + 6)].text
                 if tok.dep_ == "advcl":
@@ -1170,11 +1221,16 @@ def explain_grammar(
                 if tok.head.lemma_.lower() != "be":
                     _add("inversion_there", "倒置 (There/Here + V + S)", doc[0:min(len(doc), 5)].text,
                          "「There/Here + 動詞 + 主語」の倒置構文です。「ほら〜が来る / これで〜がおしまいだ」といった臨場感を出します。")
-        if tok.lower_ in ("never", "rarely", "seldom", "hardly", "scarcely", "only") and tok.i == 0:
+        if tok.lower_ in ("never", "rarely", "seldom", "hardly", "scarcely", "only", "little") and tok.i == 0:
             # 直後に助動詞 + 主語が来れば否定語文頭倒置
             if len(doc) >= 3 and doc[1].pos_ == "AUX" and doc[2].dep_ in ("nsubj", "nsubjpass"):
                 _add("inversion_neg", "否定語文頭の倒置", doc[0:min(len(doc), 5)].text,
                      "否定語を強調のため文頭に置いたため、疑問文と同じ「助動詞 + 主語」の倒置が起きています。")
+        if tok.i == 0 and len(doc) >= 4:
+            pair = f"{doc[0].lower_} {doc[1].lower_}"
+            if pair in ("not only", "never before", "no sooner") and doc[2].pos_ == "AUX":
+                _add("inversion_neg", "否定語文頭の倒置", doc[0:min(len(doc), 6)].text,
+                     f"「{doc[0].text} {doc[1].text}」などの否定表現を文頭に置いたため、「助動詞 + 主語」の倒置が起きています。")
 
         # ------------------------------------------------------------
         # 19. 口語の強調 now that (= Now, THAT is...) vs 接続詞 now that (今や〜なので)

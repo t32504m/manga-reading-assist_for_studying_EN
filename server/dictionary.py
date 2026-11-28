@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import functools
+import math
 import re
 import sqlite3
 import threading
@@ -51,15 +52,44 @@ _PREFIX_RULES: list[tuple[str, str]] = [
 
 # 日本語の稀語・専門語・不自然訳を軽く減点するパターン
 _JA_NOISY_RE = re.compile(r"^[ァ-ヶー]{5,}$")
+_JA_PART_RE = re.compile(r"[一-龯]{2,}|[ァ-ヶー]{2,}|[ぁ-ん]{2,}|[一-龯][ぁ-ん]?")
+_JA_FUNC_PARTS = frozenset(("する", "ない", "ある", "いる", "なる", "こと", "もの", "よう"))
+_JA_FREQ_LOCK = threading.Lock()
+_JA_FREQ_DICT: dict[str, float] | None = None
+
+
+def _get_ja_freq_dict() -> dict[str, float]:
+    """MeCab 非依存で wordfreq の日本語頻度辞書を一度だけ遅延ロードする。"""
+    global _JA_FREQ_DICT
+    if _JA_FREQ_DICT is not None:
+        return _JA_FREQ_DICT
+    with _JA_FREQ_LOCK:
+        if _JA_FREQ_DICT is None:
+            try:
+                from wordfreq import get_frequency_dict
+                _JA_FREQ_DICT = get_frequency_dict("ja")
+            except Exception:
+                _JA_FREQ_DICT = {}
+    return _JA_FREQ_DICT
 
 
 @functools.lru_cache(maxsize=16384)
 def _ja_freq(term: str) -> float:
-    try:
-        from wordfreq import zipf_frequency
-        return float(zipf_frequency(term, "ja"))
-    except Exception:
+    if not term:
         return 0.0
+    d = _get_ja_freq_dict()
+    if not d:
+        return 0.0
+    freq = d.get(term)
+    if freq and freq > 0:
+        return math.log10(freq) + 9.0
+    parts = [p for p in _JA_PART_RE.findall(term) if p not in _JA_FUNC_PARTS]
+    if not parts:
+        return 0.0
+    part_freqs = [d.get(p, 0.0) for p in parts]
+    if all(x > 0 for x in part_freqs):
+        return math.log10(min(part_freqs)) + 9.0
+    return 0.0
 
 
 @functools.lru_cache(maxsize=16384)
@@ -109,6 +139,7 @@ class DictionaryDB:
         self._common_phrases_cache: dict[str, dict] | None = None
         self._tables_cache: set[str] | None = None
         self._stats_cache: dict | None = None
+        self._exists_cache: dict[str, bool] = {}
 
     def _get_curated_overlay(self) -> dict[str, tuple[str, str, bool]]:
         """TSV ファイルから精選句動詞・イディオムの最新定義を読み込む (headword -> (pos, ja, is_phrasal_verb))。"""
@@ -158,6 +189,8 @@ class DictionaryDB:
         if conn is None:
             conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=5.0)
             conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA cache_size = -16000")
+            conn.execute("PRAGMA temp_store = MEMORY")
             self._local.conn = conn
         return conn
 
@@ -763,16 +796,68 @@ class DictionaryDB:
         hw = (headword or "").strip().lower()
         if not hw or not self.available:
             return False
+        cached = self._exists_cache.get(hw)
+        if cached is not None:
+            return cached
         conn = self._conn()
-        if conn.execute("SELECT 1 FROM entries WHERE headword = ? LIMIT 1", (hw,)).fetchone():
-            return True
-        if self._has_table("en_words") and conn.execute(
-            "SELECT 1 FROM en_words WHERE headword = ? LIMIT 1", (hw,)
-        ).fetchone():
-            return True
-        if conn.execute("SELECT 1 FROM cefr_levels WHERE headword = ? LIMIT 1", (hw,)).fetchone():
-            return True
-        return False
+        found = bool(
+            conn.execute("SELECT 1 FROM entries WHERE headword = ? LIMIT 1", (hw,)).fetchone()
+            or (self._has_table("en_words") and conn.execute("SELECT 1 FROM en_words WHERE headword = ? LIMIT 1", (hw,)).fetchone())
+            or conn.execute("SELECT 1 FROM cefr_levels WHERE headword = ? LIMIT 1", (hw,)).fetchone()
+        )
+        with self._meta_lock:
+            if len(self._exists_cache) > 65536:
+                self._exists_cache.clear()
+            self._exists_cache[hw] = found
+        return found
+
+    def filter_existing_words(self, words: list[str] | set[str] | tuple[str, ...]) -> set[str]:
+        """複数候補語について entries / en_words / cefr_levels に実在する語集合を一括で返す。"""
+        if not self.available or not words:
+            return set()
+        normed = list(dict.fromkeys((w or "").strip().lower() for w in words if (w or "").strip()))
+        if not normed:
+            return set()
+
+        result: set[str] = set()
+        missing: list[str] = []
+        for w in normed:
+            c = self._exists_cache.get(w)
+            if c is True:
+                result.add(w)
+            elif c is None:
+                missing.append(w)
+
+        if not missing:
+            return result
+
+        conn = self._conn()
+        has_en = self._has_table("en_words")
+        found_missing: set[str] = set()
+        for start in range(0, len(missing), 200):
+            chunk = missing[start:start + 200]
+            rem = set(chunk)
+            for tbl in (("entries", "en_words", "cefr_levels") if has_en else ("entries", "cefr_levels")):
+                if not rem:
+                    break
+                rem_list = list(rem)
+                ph = ",".join("?" for _ in rem_list)
+                rows = conn.execute(
+                    f"SELECT DISTINCT headword FROM {tbl} WHERE headword IN ({ph})",
+                    rem_list,
+                ).fetchall()
+                for r in rows:
+                    hw = r["headword"]
+                    found_missing.add(hw)
+                    rem.discard(hw)
+
+        with self._meta_lock:
+            if len(self._exists_cache) > 65536:
+                self._exists_cache.clear()
+            for w in missing:
+                self._exists_cache[w] = (w in found_missing)
+
+        return result | found_missing
 
     def suggest_headwords(self, prefix: str, limit: int = 12) -> list[dict]:
         """前方一致インクリメンタル検索用の見出し候補 (最大 limit 件) を返す。"""
@@ -794,7 +879,7 @@ class DictionaryDB:
                 candidates[hw] = {"word": hw, "cefr": r["cefr"], "in_entries": False}
 
         entry_rows = conn.execute(
-            "SELECT headword FROM entries WHERE headword >= ? AND headword < ? GROUP BY headword ORDER BY MIN(priority) LIMIT 80",
+            "SELECT DISTINCT headword FROM entries WHERE headword >= ? AND headword < ? LIMIT 120",
             (q, upper),
         ).fetchall()
         for r in entry_rows:
@@ -804,13 +889,13 @@ class DictionaryDB:
 
         if len(candidates) < limit and self._has_table("en_words"):
             en_rows = conn.execute(
-                "SELECT headword, MIN(is_rare) AS r_flag FROM en_words WHERE headword >= ? AND headword < ? GROUP BY headword LIMIT 50",
+                "SELECT DISTINCT headword FROM en_words WHERE headword >= ? AND headword < ? LIMIT 50",
                 (q, upper),
             ).fetchall()
             for r in en_rows:
                 hw = r["headword"]
                 if hw not in candidates:
-                    candidates[hw] = {"word": hw, "cefr": "", "in_entries": False, "is_rare": bool(r["r_flag"])}
+                    candidates[hw] = {"word": hw, "cefr": "", "in_entries": False}
 
         ranked = sorted(
             candidates.values(),
@@ -831,7 +916,7 @@ class DictionaryDB:
             cefr = c["cefr"]
             if not cefr:
                 cefr, _ = self.get_cefr(hw)
-            ja = self.lookup_summary(hw, max_items=2)
+            ja, _ = self.lookup_summary(hw, max_items=2)
             if not ja:
                 en_items = self.get_en_word(hw)
                 if en_items:
@@ -898,19 +983,29 @@ class DictionaryDB:
         return grouped
 
     def query_phrase_candidates(self, word: str, limit: int = 120) -> dict[str, list[dict]]:
-        """指定単語を含む句動詞・イディオム・連語候補を SQLite から取得する。"""
+        """指定単語を含む句動詞・イディオム・連語候補を SQLite + RAM 精選キャッシュから取得する。"""
         w = (word or "").strip().lower()
         res: dict[str, list[dict]] = {"curated": [], "catalog": [], "entries": []}
-        if not w or not self.available:
+        if not w:
+            return res
+
+        # 1) 精選フレーズは RAM キャッシュから即時走査 (SQLite LIKE スキャンを回避)
+        for ph, (pos, ja, _) in self._get_curated_overlay().items():
+            if " " in ph and w in ph:
+                res["curated"].append({
+                    "phrase": ph,
+                    "pos": pos or "PHRASE",
+                    "ja": ja,
+                    "en": "",
+                    "source": "phrasal_curated",
+                })
+                if len(res["curated"]) >= limit:
+                    break
+
+        if not self.available:
             return res
         like_pat = f"%{w}%"
         conn = self._conn()
-
-        for r in conn.execute(
-            "SELECT DISTINCT headword, pos, ja_gloss FROM entries WHERE is_phrase = 1 AND source = 'phrasal_curated' AND headword LIKE ? LIMIT ?",
-            (like_pat, limit),
-        ).fetchall():
-            res["curated"].append({"phrase": r["headword"], "pos": r["pos"] or "PHRASE", "ja": r["ja_gloss"], "en": "", "source": "phrasal_curated"})
 
         for r in conn.execute(
             "SELECT phrase, pos, en_gloss, kind FROM phrase_catalog WHERE phrase LIKE ? LIMIT ?",
@@ -947,13 +1042,11 @@ class DictionaryDB:
             return {"available": False}
         conn = self._conn()
         total = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-        distinct_hw = conn.execute("SELECT COUNT(DISTINCT headword) FROM entries").fetchone()[0]
         cefr_cnt = conn.execute("SELECT COUNT(DISTINCT headword) FROM cefr_levels").fetchone()[0]
         self._stats_cache = {
             "available": True,
             "path": str(self.db_path),
             "entries": total,
-            "headwords": distinct_hw,
             "cefr_headwords": cefr_cnt,
         }
         return self._stats_cache

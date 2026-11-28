@@ -164,6 +164,8 @@ AN	victory	decisive	decisive victory	決定的な勝利
 AN	battle	decisive	decisive battle	決戦
 AN	impact	huge	huge impact	巨大な影響
 AN	role	crucial	crucial role	極めて重要な役割
+AN	role	major	major role	大きな役割 / 主要な役割
+AN	criticism	widespread	widespread criticism	広範な批判
 AN	point	turning	turning point	転換点 / ターニングポイント
 
 # --- AV: 副詞 + 動詞/形容詞 ---
@@ -185,12 +187,15 @@ AV	different	completely	completely different	まったく異なる
 AV	destroy	completely	completely destroyed	完全に破壊された
 AV	destroy	utterly	utterly destroyed	跡形もなく破壊された
 AV	recommend	strongly	strongly recommend	強く勧める
+AV	advise	strongly	strongly advise	強く勧告する / 推奨する
 AV	believe	strongly	strongly believe	強く信じる
 AV	oppose	strongly	strongly oppose	強く反対する
 AV	arm	heavily	heavily armed	重武装の
 AV	rely	heavily	rely heavily on	〜に大きく依存する
 AV	forbid	strictly	strictly forbidden	厳禁されている
 AV	know	widely	widely known	広く知られている
+AV	adopt	widely	widely adopted	広く採用されている
+AV	use	widely	widely used	広く使われている
 AV	alive	barely	barely alive	かろうじて生きている
 AV	escape	narrowly	narrowly escape	かろうじて逃れる
 AV	glad	mighty	mighty glad	すごく嬉しい (口語強調)

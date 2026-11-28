@@ -98,11 +98,20 @@
 
   /* 検索エリア */
   .search-card {
+    position: sticky;
+    top: 8px;
+    z-index: 30;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px;
     margin-bottom: 16px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
+  .search-hint {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--dim);
   }
   .search-form {
     position: relative;
@@ -450,6 +459,93 @@
     color: #ffcaa0;
     font-size: 12px;
   }
+
+  /* 文章解析モード・クリック辞書引き */
+  .sentence-mode-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid #3c5d99;
+    background: #202d48;
+    color: #a9c7ff;
+  }
+  .back-sentence-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 13px;
+    margin-bottom: 12px;
+    border-radius: 8px;
+    background: rgba(92, 139, 230, 0.12);
+    border: 1px solid rgba(92, 139, 230, 0.35);
+    font-size: 12px;
+    color: #cdddf8;
+  }
+  .clickable-word {
+    cursor: pointer;
+    border-bottom: 1px dotted rgba(160, 180, 210, 0.5);
+    border-radius: 2px;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+  }
+  .clickable-word:hover {
+    background: rgba(92, 139, 230, 0.22);
+    color: #fff;
+    border-bottom-color: #9cc0ff;
+  }
+  .sentence-main-text {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.7;
+    margin-top: 10px;
+    word-break: break-word;
+  }
+  .sent-tr-box {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .grammar-item {
+    margin-bottom: 7px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--panel-sub);
+    border-left: 3px solid var(--blue);
+    font-size: 12.5px;
+  }
+  .grammar-item:last-child { margin-bottom: 0; }
+  .chunk-box {
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: var(--panel-sub);
+    border: 1px solid var(--border);
+    font-size: 13.5px;
+    line-height: 1.8;
+  }
+  .dict-word-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .dict-word-table td {
+    padding: 5px 8px 5px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    vertical-align: middle;
+  }
+  .dict-word-table tr:last-child td { border-bottom: none; }
+  .sub-word-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
 </style>
 </head>
 <body>
@@ -471,10 +567,11 @@
 
   <div class="search-card">
     <form class="search-form" id="search_form" autocomplete="off">
-      <input type="text" class="search-input" id="search_input" placeholder="英単語を検索 (例: unprecedented, create, sight, precedention)..." autofocus>
+      <input type="text" class="search-input" id="search_input" placeholder="英単語・熟語・英文を検索 (ページ内ならどこでも入力・貼り付け可)..." autofocus>
       <button type="submit" class="btn primary" id="search_btn">検索</button>
       <div class="suggest-list" id="suggest_list"></div>
     </form>
+    <div class="search-hint">💡 検索欄をクリックせず、ページ内のどこでも文字入力（<code>/</code> で選択・<code>Ctrl+V</code> で単語や英文を貼り付けて即解析）ができます。</div>
     <div class="chips-row" id="history_row"></div>
     <div class="chips-row" id="sample_row">
       <span>お試し:</span>
@@ -488,10 +585,12 @@
 
   <div id="content_area">
     <div class="card empty-state">
-      上の検索欄に英単語を入力すると、品詞別の意味・IPA発音・読み上げ・派生語ファミリーツリー・関連イディオムや句動詞を表示します。
+      上の検索欄に英単語・熟語・英文を入力または貼り付けると、単語は品詞別意味・発音・派生語ツリー、英文は文法・熟語・重要語分解を表示します。
     </div>
   </div>
 </div>
+<script src="api_client.js"></script>
+<script src="ui_shared.js"></script>
 <script src="dict.js"></script>
 </body>
 </html>

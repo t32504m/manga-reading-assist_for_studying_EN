@@ -171,6 +171,13 @@
     return `<button type="button" data-mra-open-dict="${escapeHtml(word)}" title="辞書・派生語ツリーで開く" aria-label="辞書・派生語ツリーで開く" style="display:inline-flex;align-items:center;justify-content:center;padding:1px 5px;border:1px solid #3a4254;border-radius:4px;background:#161b24;color:#9cc0ff;font-size:10px;line-height:1.2;cursor:pointer;vertical-align:middle">🌳</button>`;
   }
 
+  function isShortLexicalText(text) {
+    const clean = String(text || "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length > 45 || /[.!?]$/.test(clean)) return false;
+    const words = clean.split(/\s+/).filter(Boolean);
+    return words.length >= 1 && words.length <= 4;
+  }
+
   async function toggleSaveItem(item, btnEl) {
     const { savedItems = [] } = await chrome.storage.local.get("savedItems");
     const idx = savedItems.findIndex((x) => x.id === item.id);
@@ -721,6 +728,37 @@
     });
   }
 
+  function openPopupForSelection(rawText) {
+    const cleanText = String(rawText || "").replace(/\s+/g, " ").trim();
+    if (!cleanText) return;
+    let anchorRect = {
+      left: Math.max(20, window.innerWidth - 440),
+      top: 24,
+      right: Math.max(40, window.innerWidth - 20),
+      bottom: 24,
+      width: 0,
+      height: 0,
+    };
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        if (rect && (rect.width > 0 || rect.height > 0)) {
+          anchorRect = rect;
+        }
+      }
+    } catch (_) {}
+
+    const selId = ++customRegionSeq;
+    const fakeRegion = { id: selId, isWebSelection: true, selectionText: cleanText };
+    regionOcrText.set(selId, cleanText);
+    openPopup(fakeRegion, anchorRect);
+    const body = popupEl?.querySelector("[data-mra-body]");
+    if (body && body.textContent === "再解析中...") {
+      body.textContent = "選択テキストを解析中...";
+    }
+  }
+
   // ---------- デバッグパネル ----------
   // 「実際にキャプチャされた画像 + 検出枠」を表示する。
   // 問題発生時に「入力(キャプチャ)側か検出器側か」を切り分けるためのもの。
@@ -822,16 +860,26 @@
     const swapBtn = popupEl.querySelector("[data-mra-swap-btn]");
     const unmergeBtn = popupEl.querySelector("[data-mra-unmerge-btn]");
     const isMerged = selectedRegions.length > 1;
+    const isWebSel = !!currentPopupRegion?.isWebSelection;
     if (titleEl) {
-      titleEl.textContent = isMerged
-        ? `連結 ${selectedRegions.map((r) => `#${r.id}`).join(" + ")}`
-        : `テキスト #${currentPopupRegion?.id ?? ""}`;
+      if (isWebSel) {
+        titleEl.textContent = "選択テキスト";
+      } else {
+        titleEl.textContent = isMerged
+          ? `連結 ${selectedRegions.map((r) => `#${r.id}`).join(" + ")}`
+          : `テキスト #${currentPopupRegion?.id ?? ""}`;
+      }
     }
     if (mergeBtn) {
-      mergeBtn.style.background = mergePickMode ? "#2d8cff" : "#161b24";
-      mergeBtn.style.color = mergePickMode ? "#fff" : "#9aa3b2";
-      mergeBtn.style.borderColor = mergePickMode ? "#2d8cff" : "#3a4254";
-      mergeBtn.textContent = mergePickMode ? "枠を選択中..." : "+連結";
+      if (isWebSel) {
+        mergeBtn.style.display = "none";
+      } else {
+        mergeBtn.style.display = "";
+        mergeBtn.style.background = mergePickMode ? "#2d8cff" : "#161b24";
+        mergeBtn.style.color = mergePickMode ? "#fff" : "#9aa3b2";
+        mergeBtn.style.borderColor = mergePickMode ? "#2d8cff" : "#3a4254";
+        mergeBtn.textContent = mergePickMode ? "枠を選択中..." : "+連結";
+      }
     }
     if (swapBtn) swapBtn.style.display = isMerged ? "inline-block" : "none";
     if (unmergeBtn) unmergeBtn.style.display = isMerged ? "inline-block" : "none";
@@ -849,7 +897,7 @@
     const body = popupEl.querySelector("[data-mra-body]");
     if (selectedRegions.length === 1) {
       const r = selectedRegions[0];
-      if (r.isCustomRect || editedRegionIds.has(r.id)) {
+      if (r.isCustomRect || r.isWebSelection || editedRegionIds.has(r.id)) {
         const hit = wordsCache.get(`${r.id}:${currentMinLevel}`);
         if (hit) {
           renderBubbleWords(hit);
@@ -1142,6 +1190,7 @@
           <div style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">
             <span style="font-size:11px;color:#6b7584">テキスト <span style="font-size:10px;color:#556070">(クリックで即辞書)</span></span>
             ${renderSpeakBtn(data.text, "セリフ全文を読み上げ")}
+            ${isShortLexicalText(data.text) ? renderDictBtn(data.text) : ""}
             ${renderSaveBtn("sentence", data.text, cachedTrForSave?.translation || "", "", "", "")}
             <span style="margin-left:auto;display:inline-flex;gap:4px;align-items:center">
               ${vlmBtn}
@@ -1187,6 +1236,7 @@
         return `<div style="margin-bottom:3px;display:flex;align-items:baseline;gap:4px;flex-wrap:wrap"><span style="font-size:10px;padding:1px 4px;border-radius:3px;background:#2a3342;color:#9ab4d6">${badge}</span>` +
           `<span style="color:#f5c57a">${escapeHtml(ex.phrase)}</span>` +
           `${renderSpeakBtn(ex.phrase, `${ex.phrase} を読み上げ`)}` +
+          `${renderDictBtn(ex.phrase)}` +
           `${renderSaveBtn(kind, ex.phrase, ex.ja || "", "", data.text || "")}` +
           (ex.ja ? `<span style="color:#c0c8d8">— ${escapeHtml(ex.ja)}</span>` : "") +
           `</div>`;
@@ -1203,6 +1253,7 @@
         `<div style="margin-bottom:3px;display:flex;align-items:baseline;gap:4px;flex-wrap:wrap"><span style="font-size:10px;padding:1px 4px;border-radius:3px;background:#26342c;color:#8fd4a4">${escapeHtml(col.pattern || "連語")}</span>` +
         `<span style="color:#bfe3c8">${escapeHtml(col.collocation)}</span>` +
         `${renderSpeakBtn(col.collocation, `${col.collocation} を読み上げ`)}` +
+        `${renderDictBtn(col.collocation)}` +
         `${renderSaveBtn("collocation", col.collocation, col.ja || "", "", data.text || "")}` +
         (col.ja ? `<span style="color:#c0c8d8">— ${escapeHtml(col.ja)}</span>` : "") +
         `</div>`
@@ -1866,9 +1917,11 @@
   chrome.runtime.onMessage.addListener((msg) => {
     switch (msg.type) {
       case "MRA_STATUS": showToast(msg.text, "info", 0); break;
+      case "MRA_TOAST":  showToast(msg.text, msg.kind || "ok", msg.ms ?? 2400); break;
       case "MRA_ERROR":  showToast(msg.text, "error", 6000); break;
       case "MRA_RESULT": debugMode = !!msg.debugMode; renderOverlay(msg.result); break;
       case "MRA_START_SELECT": startSelectRegionMode(); break;
+      case "MRA_ANALYZE_SELECTION": openPopupForSelection(msg.text); break;
       case "MRA_WORDS_STATUS": renderWordsStatus(msg.data); break;
       case "MRA_WORDS":  renderBubbleWords(msg.data); break;
       case "MRA_VLM_ERROR": renderVlmError(msg.data); break;

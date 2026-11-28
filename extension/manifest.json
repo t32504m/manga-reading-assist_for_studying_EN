@@ -9,7 +9,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["activeTab", "scripting", "storage", "nativeMessaging"],
+  "permissions": ["activeTab", "scripting", "storage", "nativeMessaging", "contextMenus"],
   "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
   "options_page": "options.html",
   "background": {
@@ -49,6 +49,12 @@
         "default": "Alt+S"
       },
       "description": "ドラッグで任意の範囲を選択して解析"
+    },
+    "analyze-selection": {
+      "description": "選択中のテキストを英語解析 (Webページ対応)"
+    },
+    "save-selection": {
+      "description": "選択中の単語・表現を単語帳に保存 (サーバー不要)"
     }
   }
 }

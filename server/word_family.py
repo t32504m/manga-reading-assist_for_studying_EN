@@ -153,39 +153,49 @@ def _candidate_morph_parents(word: str, db: DictionaryDB) -> list[tuple[str, str
     接頭辞・接尾辞を剥がして、辞書に存在する一段階親候補 [(parent_word, rel_label), ...] を返す。
     """
     w = word.lower()
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
+    pref_cands: list[tuple[str, str]] = []
+    suf_groups: list[tuple[list[str], str]] = []
+    probe_words: list[str] = []
 
     # 1. 接頭辞を剥がす
     for pref, label in _PREFIX_INFO:
         if w.startswith(pref):
             base = w[len(pref):].lstrip("-")
-            # 意味の薄い過剰分解 (under+stand 等) を抑えるため残基4文字以上を基本にする
             if len(base) >= 4 and base != w and re.fullmatch(r"[a-z][a-z\-]+", base):
-                if base not in seen and db.word_exists_any(base):
-                    seen.add(base)
-                    out.append((base, label))
+                pref_cands.append((base, label))
+                probe_words.append(base)
 
     # 2. 接尾辞を剥がして原形復元
     for suf, restores, label, _ in _SUFFIX_INFO:
         if not w.endswith(suf) or len(w) - len(suf) < 3:
             continue
         stem = w[:-len(suf)]
-        cands = []
-        for tail in restores:
-            cands.append(stem + tail)
-        # 子音重ね復元 (stopped -> stop, running -> run)
+        cands = [stem + tail for tail in restores]
         if len(stem) >= 3 and stem[-1] == stem[-2]:
             cands.append(stem[:-1])
-        # i -> y 復元 (happiness -> happy, happily -> happy)
         if stem.endswith("i") and len(stem) >= 3:
             cands.append(stem[:-1] + "y")
-        # 語尾 ic -> e 等 / ic + ally (basically -> basic)
         if suf == "ly" and stem.endswith("al"):
             cands.append(stem)
 
-        for c in cands:
-            if len(c) >= 3 and c != w and c not in seen and db.word_exists_any(c):
+        valid_cands = [c for c in cands if len(c) >= 3 and c != w]
+        if valid_cands:
+            suf_groups.append((valid_cands, label))
+            probe_words.extend(valid_cands)
+
+    if not probe_words:
+        return []
+
+    existing = db.filter_existing_words(probe_words)
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for base, label in pref_cands:
+        if base in existing and base not in seen:
+            seen.add(base)
+            out.append((base, label))
+    for valid_cands, label in suf_groups:
+        for c in valid_cands:
+            if c in existing and c not in seen:
                 seen.add(c)
                 out.append((c, label))
                 break
@@ -193,20 +203,29 @@ def _candidate_morph_parents(word: str, db: DictionaryDB) -> list[tuple[str, str
     return out
 
 
+_FORWARD_SUFFIX_SET = {
+    "ness", "less", "ful", "ment", "able", "ible", "ly", "ed", "ing",
+    "er", "or", "tion", "sion", "ence", "ance", "ive", "al", "ic",
+    "ity", "ize", "ous", "ent", "ant",
+}
+
+
 def _candidate_morph_children(word: str, db: DictionaryDB) -> list[tuple[str, str]]:
     """基本語に一般的な接辞を付けた派生候補のうち辞書に実在するものを探す。"""
     w = word.lower()
     if len(w) < 3 or "-" in w or " " in w:
         return []
-    found: list[tuple[str, str]] = []
-    seen: set[str] = set()
+
+    pref_cands: list[tuple[str, str]] = []
+    suf_groups: list[tuple[list[str], str]] = []
+    probe_words: list[str] = []
 
     for pref in _COMMON_FORWARD_PREFIXES:
         cand = pref + w
-        if cand != w and cand not in seen and db.word_exists_any(cand):
+        if cand != w:
             label = next((lbl for p, lbl in _PREFIX_INFO if p == pref), f"{pref}-")
-            seen.add(cand)
-            found.append((cand, label))
+            pref_cands.append((cand, label))
+            probe_words.append(cand)
 
     bases = [w]
     if w.endswith("e") and len(w) >= 4:
@@ -217,16 +236,35 @@ def _candidate_morph_children(word: str, db: DictionaryDB) -> list[tuple[str, st
         bases.append(w[:-2])
 
     for suf, _expected_tails, lbl, _target_pos in _SUFFIX_INFO:
-        if suf in {"ness", "less", "ful", "ment", "able", "ible", "ly", "ed", "ing", "er", "or", "tion", "sion", "ence", "ance", "ive", "al", "ic", "ity", "ize", "ous", "ent", "ant"}:
-            for base in bases:
-                cand = base + suf
-                if cand != w and cand not in seen and len(cand) <= 32 and db.word_exists_any(cand):
-                    # -e 脱落チェックなど過剰ヒットを避ける
-                    if suf == "ed" and w.endswith("d") and cand.endswith("ded"):
-                        continue
-                    seen.add(cand)
-                    found.append((cand, lbl))
-                    break
+        if suf not in _FORWARD_SUFFIX_SET:
+            continue
+        group_cands: list[str] = []
+        for base in bases:
+            cand = base + suf
+            if cand != w and len(cand) <= 32:
+                if suf == "ed" and w.endswith("d") and cand.endswith("ded"):
+                    continue
+                group_cands.append(cand)
+        if group_cands:
+            suf_groups.append((group_cands, lbl))
+            probe_words.extend(group_cands)
+
+    if not probe_words:
+        return []
+
+    existing = db.filter_existing_words(probe_words)
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for cand, label in pref_cands:
+        if cand in existing and cand not in seen:
+            seen.add(cand)
+            found.append((cand, label))
+    for group_cands, lbl in suf_groups:
+        for cand in group_cands:
+            if cand in existing and cand not in seen:
+                seen.add(cand)
+                found.append((cand, lbl))
+                break
 
     return found
 
@@ -641,10 +679,11 @@ def _suggest_for_missing_word(raw_word: str, db: DictionaryDB, limit: int = 8) -
             for s_alt in (stem, stem + "e", stem + "t", stem + "ent", stem + "ence", stem + "ant", stem + "ance", stem + "ate"):
                 if db.word_exists_any(s_alt) and s_alt not in candidates:
                     cefr, _ = db.get_cefr(s_alt)
+                    ja_s, _ = db.lookup_summary(s_alt, max_items=2)
                     candidates[s_alt] = {
                         "word": s_alt,
                         "cefr": cefr if cefr != "unknown" else "",
-                        "ja": db.lookup_summary(s_alt, max_items=2),
+                        "ja": ja_s,
                     }
 
     # 2. 最長共通接頭辞で前方一致候補を収集 + difflib 類似度ランク
@@ -708,7 +747,7 @@ def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[
     cefr, cefr_src = db.get_cefr(word)
     pron = db.get_pronunciation(word)
     meanings_by_pos = db.lookup_by_pos(word, limit_per_pos=5)
-    summary_ja = db.lookup_summary(word, max_items=3)
+    summary_ja, _ = db.lookup_summary(word, max_items=3)
     family = build_word_family_tree(word, db)
     phrases = find_word_phrases(word, db, limit_each=12)
 

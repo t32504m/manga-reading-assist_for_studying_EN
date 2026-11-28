@@ -24,8 +24,36 @@
     OTHER: "その他",
   };
 
-  let backendUrl = "http://127.0.0.1:8000";
+  function updateServerStatusUi({ mode, health }) {
+    if (mode === "http") {
+      if (health?.ocr_ready) {
+        $serverDot.className = "dot ok";
+        $serverText.textContent = "サーバー稼働中";
+      } else {
+        $serverDot.className = "dot warn";
+        $serverText.textContent = "辞書利用可 (OCR準備中)";
+      }
+      $startServerBtn.style.display = "none";
+    } else if (mode === "native") {
+      $serverDot.className = "dot ok";
+      $serverText.textContent = "⚡ 軽量直結モード (サーバー起動不要)";
+      $startServerBtn.style.display = "none";
+    } else {
+      $serverDot.className = "dot err";
+      $serverText.textContent = "未接続 (install_autostart.bat またはサーバー起動が必要)";
+      $startServerBtn.style.display = "inline-block";
+    }
+  }
+
+  const api = window.MraApiClient.createClient({ onStatusChange: updateServerStatusUi });
+  window.addEventListener("beforeunload", () => api.disconnect());
+
   let currentEntry = null;
+  let currentSentenceState = null;
+  let lastSentenceReturnText = null;
+  let defaultMinLevel = "B1";
+  let showBasicGrammar = null;
+
   let currentPhraseTab = "all";
   let suggestItems = [];
   let activeSuggestIdx = -1;
@@ -39,54 +67,31 @@
   let activeExTimer = null;
   let activeExSeq = 0;
 
-  function escapeHtml(s) {
-    return String(s ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  const UI = window.MraUiShared;
+  const { escapeHtml, escapeRegExp } = UI;
 
-  function escapeRegExp(s) {
-    return String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  function pickEnVoice(voices) {
-    if (!voices || !voices.length) return null;
-    const preferred = [
-      (v) => /en-US/i.test(v.lang) && /(Natural|Online|Google US English|Microsoft|Jenny|Aria|Guy|Zira|David)/i.test(v.name),
-      (v) => /en-US/i.test(v.lang),
-      (v) => /^en(-|_|$)/i.test(v.lang),
-    ];
-    for (const pred of preferred) {
-      const hit = voices.find(pred);
-      if (hit) return hit;
-    }
-    return null;
+  function apiCall(kind, payload = {}, opts = {}) {
+    return api.call(kind, payload, opts);
   }
 
   function speakEn(text, rate = 0.95) {
-    const clean = String(text || "").trim();
-    if (!clean || !window.speechSynthesis) return;
-    const synth = window.speechSynthesis;
-    synth.cancel();
-    const utter = new SpeechSynthesisUtterance(clean);
-    utter.lang = "en-US";
-    utter.rate = rate;
-    const voice = pickEnVoice(synth.getVoices());
-    if (voice) utter.voice = voice;
-    synth.speak(utter);
+    UI.speakEn(text, { rate });
   }
 
   async function syncStorageState() {
-    const data = await chrome.storage.local.get({
-      savedItems: [],
-      knownWords: [],
-      dictHistory: [],
-    });
+    const [data, syncData] = await Promise.all([
+      chrome.storage.local.get({
+        savedItems: [],
+        knownWords: [],
+        dictHistory: [],
+      }),
+      chrome.storage.sync.get({ minLevel: "B1", showBasicGrammar: null }),
+    ]);
     savedIdSet = new Set((data.savedItems || []).map((x) => x.id));
     knownWordSet = new Set((data.knownWords || []).map((w) => String(w).toLowerCase()));
     lookupHistory = Array.isArray(data.dictHistory) ? data.dictHistory : [];
+    defaultMinLevel = syncData.minLevel || "B1";
+    showBasicGrammar = syncData.showBasicGrammar ?? null;
     renderHistoryRow();
   }
 
@@ -114,33 +119,17 @@
   }
 
   async function refreshServerStatus() {
-    try {
-      const cfg = await chrome.storage.sync.get({ backendUrl: "http://127.0.0.1:8000" });
-      backendUrl = String(cfg.backendUrl || "http://127.0.0.1:8000").replace(/\/+$/, "");
-      const res = await fetch(`${backendUrl}/health`, { signal: AbortSignal.timeout(2500) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.ocr_ready) {
-        $serverDot.className = "dot ok";
-        $serverText.textContent = "サーバー稼働中";
-      } else {
-        $serverDot.className = "dot warn";
-        $serverText.textContent = "辞書利用可 (OCR準備中)";
-      }
-      $startServerBtn.style.display = "none";
-      return true;
-    } catch (_) {
-      $serverDot.className = "dot err";
-      $serverText.textContent = "サーバー未起動";
-      $startServerBtn.style.display = "inline-block";
-      return false;
-    }
+    const r = await api.refreshStatus();
+    return r.mode !== "offline";
   }
 
-  async function toggleSaveItem(kind, term, ja, level) {
-    const cleanTerm = String(term || "").trim().toLowerCase();
-    if (!cleanTerm) return;
-    const id = `${kind}:${cleanTerm}`;
+  async function toggleSaveItem(kind, term, ja, level, sentence = "") {
+    const trimmed = String(term || "").trim();
+    const cleanKey = trimmed.toLowerCase();
+    if (!cleanKey) return;
+    const id = `${kind}:${cleanKey}`;
+    const storedTerm = kind === "sentence" ? trimmed : cleanKey;
+    const storedSent = kind === "sentence" ? "" : String(sentence || "").trim();
     const { savedItems = [] } = await chrome.storage.local.get("savedItems");
     const idx = savedItems.findIndex((x) => x.id === id);
     if (idx >= 0) {
@@ -150,10 +139,10 @@
       savedItems.unshift({
         id,
         kind,
-        term: cleanTerm,
+        term: storedTerm,
         ja: String(ja || ""),
-        level: level && level !== "unknown" ? String(level) : "",
-        sentence: "",
+        level: level && level !== "unknown" && level !== "phrase" ? String(level) : "",
+        sentence: storedSent,
         savedAt: Date.now(),
       });
       savedIdSet.add(id);
@@ -183,7 +172,8 @@
       const id = btn.dataset.dictSaveId;
       const saved = savedIdSet.has(id);
       const isMain = btn.dataset.dictSaveMain === "1";
-      btn.textContent = saved ? (isMain ? "★ 保存済み" : "★") : (isMain ? "☆ 保存" : "☆");
+      const isSent = btn.dataset.dictSaveKind === "sentence";
+      btn.textContent = saved ? (isMain ? "★ 保存済み" : "★") : (isMain ? (isSent ? "☆ セリフ保存" : "☆ 保存") : "☆");
       btn.style.color = saved ? "#f5c542" : "#9aa3b2";
       btn.style.borderColor = saved ? "#8a6d20" : "#46536b";
     });
@@ -193,7 +183,8 @@
     document.querySelectorAll("[data-dict-known]").forEach((btn) => {
       const w = String(btn.dataset.dictKnown || "").toLowerCase();
       const known = knownWordSet.has(w);
-      btn.textContent = known ? "✓ 既知登録済み" : "✓ 既知にする";
+      const isShort = btn.dataset.dictKnownShort === "1";
+      btn.textContent = known ? (isShort ? "✓ 既知済" : "✓ 既知登録済み") : (isShort ? "✓ 既知" : "✓ 既知にする");
       btn.style.borderColor = known ? "#3fb950" : "#46536b";
       btn.style.color = known ? "#8fd4a4" : "#9aa3b2";
     });
@@ -226,21 +217,31 @@
     $suggest.style.display = "block";
   }
 
+  function isLikelySentence(raw) {
+    const clean = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!clean) return false;
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length >= 5) return true;
+    if (clean.length > 55 && words.length >= 3) return true;
+    if (words.length >= 3 && /[.!?]$/.test(clean)) return true;
+    if (words.length >= 3 && /[,;?!]/.test(clean)) return true;
+    return false;
+  }
+
   async function fetchSuggest(query) {
     const q = String(query || "").trim();
-    if (q.length < 2) {
+    if (q.length < 2 || isLikelySentence(q)) {
       hideSuggest();
       return;
     }
     try {
-      const res = await fetch(`${backendUrl}/dict/suggest?q=${encodeURIComponent(q)}&limit=10`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const r = await apiCall("dict_suggest", { q, limit: 10 }, { timeoutMs: 4000 });
+      if (!r.ok) return;
       if ($input.value.trim().toLowerCase() === q.toLowerCase()) {
-        renderSuggest(data.items || []);
+        renderSuggest(r.data?.items || []);
       }
     } catch (_) {
-      // サーバー未起動時は静かに無視
+      // 未接続時は静かに無視
     }
   }
 
@@ -316,9 +317,24 @@
       .join("");
   }
 
+  function renderBackToSentenceBanner() {
+    if (!lastSentenceReturnText) return "";
+    const preview = lastSentenceReturnText.length > 68
+      ? `${lastSentenceReturnText.slice(0, 68)}...`
+      : lastSentenceReturnText;
+    return `
+      <div class="back-sentence-bar">
+        <span>📝 元の文章: <strong>${escapeHtml(preview)}</strong></span>
+        <button type="button" class="btn mini primary" id="back_to_sentence_btn">← 文章解析に戻る</button>
+      </div>`;
+  }
+
   function renderEntry(data) {
     currentEntry = data;
+    currentSentenceState = null;
     stopActiveExampleRequest({ notifyBackend: true, clearUi: false });
+
+    const backBannerHtml = renderBackToSentenceBanner();
 
     if (!data.found) {
       const sugs = data.suggestions || [];
@@ -342,6 +358,7 @@
         : "";
 
       $content.innerHTML = `
+        ${backBannerHtml}
         <div class="card">
           <div class="msg-warn">「<strong>${escapeHtml(data.word)}</strong>」は辞書に見つかりませんでした。</div>
           ${sugHtml}
@@ -364,6 +381,26 @@
     const mainSaveId = `word:${data.word.toLowerCase()}`;
     const isSaved = savedIdSet.has(mainSaveId);
     const isKnown = knownWordSet.has(data.word.toLowerCase());
+
+    let subWordChipsHtml = "";
+    if (String(data.word || "").includes(" ")) {
+      const tokens = Array.from(
+        new Set(
+          (data.word.match(/[A-Za-z][A-Za-z'-]*/g) || [])
+            .map((t) => t.toLowerCase())
+            .filter((t) => t.length >= 2)
+        )
+      );
+      if (tokens.length > 0) {
+        subWordChipsHtml = `
+          <div class="sub-word-chips">
+            <span>構成語の辞書・ツリー:</span>
+            ${tokens
+              .map((t) => `<button type="button" class="chip-btn" data-jump-word="${escapeHtml(t)}"${lastSentenceReturnText ? ' data-from-sentence="1"' : ""}>${escapeHtml(t)}</button>`)
+              .join("")}
+          </div>`;
+      }
+    }
 
     // 意味セクション (品詞別)
     const meaningsEntries = Object.entries(data.meanings_by_pos || {});
@@ -403,6 +440,7 @@
     const canCompare = familyWords.filter((w) => w !== data.word).length > 0;
 
     $content.innerHTML = `
+      ${backBannerHtml}
       <div class="card">
         <div class="entry-header">
           <div>
@@ -415,6 +453,7 @@
               <button type="button" class="btn mini" data-speak="${escapeHtml(data.word)}" data-speak-rate="0.95">🔊 通常</button>
               <button type="button" class="btn mini" data-speak="${escapeHtml(data.word)}" data-speak-rate="0.72">🐢 ゆっくり</button>
             </div>
+            ${subWordChipsHtml}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn mini" data-dict-save-main="1" data-dict-save-id="${escapeHtml(mainSaveId)}" data-dict-save-kind="word" data-dict-save-term="${escapeHtml(data.word)}" data-dict-save-ja="${escapeHtml(data.summary_ja || "")}" data-dict-save-level="${escapeHtml(cefr)}" style="color:${isSaved ? "#f5c542" : "#9aa3b2"};border-color:${isSaved ? "#8a6d20" : "#46536b"}">${isSaved ? "★ 保存済み" : "☆ 保存"}</button>
@@ -473,67 +512,24 @@
     refreshLlmStatus();
   }
 
-  async function copyToClipboard(text) {
-    const t = String(text || "");
-    if (!t) return false;
-    try {
-      await navigator.clipboard.writeText(t);
-      return true;
-    } catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = t;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    }
+  function copyToClipboard(text) {
+    return window.MraApiClient.copyToClipboard(text);
   }
 
   function renderLlmGuideHtml(errorMsg, guide) {
-    const g = guide || {};
-    const title = g.title || "LLM 機能を使うには初期設定が必要です";
-    const summary = g.summary || "";
-    const ollamaSteps = Array.isArray(g.ollama_steps) ? g.ollama_steps : [];
-    const apiSteps = Array.isArray(g.api_steps) ? g.api_steps : [];
-    const cmds = Array.isArray(g.commands) ? g.commands : [];
-    const errLine = errorMsg && errorMsg !== summary
-      ? `<div style="font-size:11px;color:#f5a69e;margin-bottom:6px">詳細: ${escapeHtml(errorMsg)}</div>`
-      : "";
-    const cmdHtml = cmds.length
-      ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${cmds.map((c) =>
-          `<button type="button" class="btn mini" data-copy-cmd="${escapeHtml(c)}" title="コマンドをコピー">📋 ${escapeHtml(c)}</button>`
-        ).join("")}</div>`
-      : "";
-    const olHtml = ollamaSteps.length
-      ? `<div style="margin-top:6px"><strong style="color:#d4deee">方法A: Ollama (無料・ローカル)</strong><ul style="margin:3px 0 0;padding-left:18px;color:var(--muted)">${ollamaSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ul>${cmdHtml}</div>`
-      : "";
-    const apHtml = apiSteps.length
-      ? `<div style="margin-top:6px"><strong style="color:#d4deee">方法B: 外部 API (OpenAI / Gemini / Claude 等)</strong><ul style="margin:3px 0 0;padding-left:18px;color:var(--muted)">${apiSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ul></div>`
-      : "";
-
-    return `
-      <div style="padding:10px 12px;border-radius:8px;background:rgba(232,118,45,0.1);border:1px solid rgba(232,118,45,0.4);color:#e8eaed;font-size:12px;line-height:1.55">
-        <div style="font-weight:700;color:#ffcaa0;margin-bottom:4px">⚠ ${escapeHtml(title)}</div>
-        ${errLine}
-        ${summary ? `<div style="color:#d3dbe7;margin-bottom:4px">${escapeHtml(summary)}</div>` : ""}
-        ${olHtml}
-        ${apHtml}
-        <div style="margin-top:9px;display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn accent mini" data-open-options="1">⚙ LLM・API設定を開く</button>
-        </div>
-      </div>`;
+    return window.MraApiClient.renderLlmGuideHtml(errorMsg, guide, escapeHtml, {
+      btnClass: "btn mini",
+      accentBtnClass: "btn accent mini",
+    });
   }
 
   async function refreshLlmStatus() {
     const badge = document.getElementById("llm_status_badge");
     const out = document.getElementById("examples_output");
     try {
-      const res = await fetch(`${backendUrl}/llm/status`, { signal: AbortSignal.timeout(2500) });
-      if (!res.ok) return;
-      const data = await res.json();
+      const r = await apiCall("llm_status", {}, { timeoutMs: 3500 });
+      if (!r.ok) return;
+      const data = r.data || {};
       if (badge) {
         badge.textContent = data.display_label || (data.ready ? "利用可" : "未設定");
         badge.style.color = data.ready ? "#8fd4a4" : "#f7dc6f";
@@ -566,11 +562,7 @@
     const reqId = activeExRequestId;
     activeExRequestId = null;
     if (notifyBackend && reqId) {
-      fetch(`${backendUrl}/ask/cancel`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request_id: reqId }),
-      }).catch(() => {});
+      apiCall("cancel_ask", { request_id: reqId }, { timeoutMs: 3000 }).catch(() => {});
     }
     const btn = document.getElementById("gen_examples_btn");
     if (btn) {
@@ -616,18 +608,14 @@
     activeExTimer = setInterval(renderWait, 1000);
 
     try {
-      const res = await fetch(`${backendUrl}/dict/examples`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          word: currentEntry.word,
-          pos: posList[0] || "",
-          family_words: familyWords,
-          style,
-          request_id: reqId,
-        }),
-      });
-      const data = await res.json();
+      const r = await apiCall("dict_examples", {
+        word: currentEntry.word,
+        pos: posList[0] || "",
+        family_words: familyWords,
+        style,
+        request_id: reqId,
+      }, { timeoutMs: 95000 });
+      const data = r.data || {};
       if (activeExRequestId !== reqId) return;
 
       clearInterval(activeExTimer);
@@ -640,8 +628,8 @@
         out.innerHTML = `<span style="color:var(--muted)">■ 例文の生成を中断しました。</span>`;
         return;
       }
-      if (!res.ok) {
-        out.innerHTML = renderLlmGuideHtml(data.detail || `HTTP ${res.status}`, data.setup_guide);
+      if (!r.ok) {
+        out.innerHTML = renderLlmGuideHtml(data.detail || `HTTP ${r.status}`, data.setup_guide);
         return;
       }
 
@@ -674,24 +662,323 @@
     }
   }
 
-  async function loadWord(rawWord, { pushUrl = true } = {}) {
-    const w = String(rawWord || "").trim();
+  function renderSentenceClickableWords(src) {
+    return UI.renderClickableWordsHtml(
+      src,
+      (w) => `data-jump-word="${escapeHtml(w)}" data-from-sentence="1" title="クリックで辞書・派生語ツリーを開く"`
+    );
+  }
+
+  function renderSentenceTrOutHtml() {
+    if (!currentSentenceState) return "";
+    const st = currentSentenceState;
+    const form = st.translateForm || "plain";
+    if (st.translateLoading) {
+      return `<div style="font-size:12px;color:var(--muted);margin-top:8px">翻訳中...</div>`;
+    }
+    if (st.translateError) {
+      if (st.translateError.setupGuide) {
+        return `<div style="margin-top:8px">${renderLlmGuideHtml(st.translateError.message, st.translateError.setupGuide)}</div>`;
+      }
+      return `<div class="msg-warn" style="margin-top:8px">翻訳エラー: ${escapeHtml(st.translateError.message)}</div>`;
+    }
+    const hit = st.translationByForm?.[form];
+    if (!hit) return "";
+    return `
+      <div style="margin-top:8px;font-size:14px;line-height:1.6;color:#bfe3c8">${escapeHtml(hit.translation || "")}</div>
+      ${hit.elapsed_ms ? `<div style="font-size:10.5px;color:var(--dim);margin-top:3px">${escapeHtml(window.MraApiClient.formatTranslatorLabel(hit.model))} (${hit.elapsed_ms}ms)</div>` : ""}`;
+  }
+
+  function renderSentenceAnalysis(text, data, { minLevel = defaultMinLevel, fallbackSuggestions = [] } = {}) {
+    currentEntry = null;
+    stopActiveExampleRequest({ notifyBackend: true, clearUi: false });
+
+    const prevTr = currentSentenceState && currentSentenceState.text === text ? currentSentenceState : null;
+    currentSentenceState = {
+      text,
+      minLevel,
+      data,
+      translateForm: prevTr?.translateForm || "plain",
+      translationByForm: prevTr?.translationByForm || {},
+      translateLoading: false,
+      translateError: null,
+    };
+
+    const form = currentSentenceState.translateForm;
+    const cachedJa = currentSentenceState.translationByForm?.[form]?.translation || "";
+    const sentSaveId = `sentence:${text.trim().toLowerCase()}`;
+    const isSentSaved = savedIdSet.has(sentSaveId);
+
+    const levelSelectHtml = `<select class="llm-select" id="sent_level_select" style="padding:3px 8px;font-size:11px">${UI.renderLevelOptionsHtml(minLevel)}</select>`;
+
+    const cards = [];
+    cards.push(`
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="sentence-mode-badge">📝 文章解析モード</span>
+            <span style="font-size:11px;color:var(--muted)">各単語・抽出表現をクリックすると辞書・派生語ツリーへ移動します</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            ${levelSelectHtml}
+            <button type="button" class="btn mini" data-speak="${escapeHtml(text)}" data-speak-rate="0.95">🔊 読み上げ</button>
+            <button type="button" class="btn mini" id="sent_save_sentence_btn" data-dict-save-main="1" data-dict-save-id="${escapeHtml(sentSaveId)}" data-dict-save-kind="sentence" data-dict-save-term="${escapeHtml(text)}" data-dict-save-ja="${escapeHtml(cachedJa)}" style="color:${isSentSaved ? "#f5c542" : "#9aa3b2"};border-color:${isSentSaved ? "#8a6d20" : "#46536b"}">${isSentSaved ? "★ 保存済み" : "☆ セリフ保存"}</button>
+          </div>
+        </div>
+        <div class="sentence-main-text">${renderSentenceClickableWords(text)}</div>
+        <div class="sent-tr-box">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn mini primary" id="sent_translate_btn">🌐 翻訳</button>
+            <button type="button" class="btn mini" id="sent_form_btn" title="常体/敬体を切替">${form === "plain" ? "常体" : "敬体"}</button>
+          </div>
+          <div id="sent_tr_out">${renderSentenceTrOutHtml()}</div>
+        </div>
+      </div>`);
+
+    const exprs = data.expressions?.length ? data.expressions : data.phrasal_verbs || [];
+    if (exprs.length) {
+      const exprRows = exprs
+        .map((ex) => {
+          const kind = ex.kind === "idiom" ? "idiom" : "phrasal";
+          const label = kind === "idiom" ? "イディオム" : "句動詞";
+          const saveId = `${kind}:${ex.phrase.toLowerCase()}`;
+          const saved = savedIdSet.has(saveId);
+          return `
+            <div class="phrase-item">
+              <div class="phrase-left">
+                <span class="pos-badge" style="margin:0">${label}</span>
+                <span class="phrase-text ${kind} clickable-word" data-jump-word="${escapeHtml(ex.phrase)}" data-from-sentence="1" title="「${escapeHtml(ex.phrase)}」を辞書・ツリーで開く">${escapeHtml(ex.phrase)}</span>
+                <button type="button" class="btn mini" data-speak="${escapeHtml(ex.phrase)}" title="読み上げ">🔊</button>
+                <button type="button" class="btn mini" data-jump-word="${escapeHtml(ex.phrase)}" data-from-sentence="1" title="辞書・派生語ツリーで開く">🌳</button>
+                ${ex.ja ? `<span class="phrase-meaning">${escapeHtml(ex.ja)}</span>` : ""}
+              </div>
+              <button type="button" class="btn mini" data-dict-save-id="${escapeHtml(saveId)}" data-dict-save-kind="${kind}" data-dict-save-term="${escapeHtml(ex.phrase)}" data-dict-save-ja="${escapeHtml(ex.ja || "")}" data-dict-save-sent="${escapeHtml(text)}" style="color:${saved ? "#f5c542" : "#9aa3b2"};border-color:${saved ? "#8a6d20" : "#46536b"}">${saved ? "★" : "☆"}</button>
+            </div>`;
+        })
+        .join("");
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>🔗 抽出されたイディオム・句動詞 (${exprs.length})</span><span style="font-size:11px;color:var(--dim)">表現名や🌳から辞書へ移動できます</span></div>
+          ${exprRows}
+        </div>`);
+    }
+
+    if (data.collocations?.length) {
+      const colRows = data.collocations
+        .map((col) => {
+          const saveId = `collocation:${col.collocation.toLowerCase()}`;
+          const saved = savedIdSet.has(saveId);
+          return `
+            <div class="phrase-item">
+              <div class="phrase-left">
+                <span class="pos-badge" style="margin:0;background:#26342c;color:#8fd4a4">${escapeHtml(col.pattern || "連語")}</span>
+                <span class="phrase-text clickable-word" data-jump-word="${escapeHtml(col.collocation)}" data-from-sentence="1" title="「${escapeHtml(col.collocation)}」を辞書・ツリーで開く">${escapeHtml(col.collocation)}</span>
+                <button type="button" class="btn mini" data-speak="${escapeHtml(col.collocation)}" title="読み上げ">🔊</button>
+                <button type="button" class="btn mini" data-jump-word="${escapeHtml(col.collocation)}" data-from-sentence="1" title="辞書・派生語ツリーで開く">🌳</button>
+                ${col.ja ? `<span class="phrase-meaning">${escapeHtml(col.ja)}</span>` : ""}
+              </div>
+              <button type="button" class="btn mini" data-dict-save-id="${escapeHtml(saveId)}" data-dict-save-kind="collocation" data-dict-save-term="${escapeHtml(col.collocation)}" data-dict-save-ja="${escapeHtml(col.ja || "")}" data-dict-save-sent="${escapeHtml(text)}" style="color:${saved ? "#f5c542" : "#9aa3b2"};border-color:${saved ? "#8a6d20" : "#46536b"}">${saved ? "★" : "☆"}</button>
+            </div>`;
+        })
+        .join("");
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>🧩 コロケーション (${data.collocations.length})</span></div>
+          ${colRows}
+        </div>`);
+    }
+
+    const allWords = data.words || [];
+    const visibleWords = allWords.filter((w) => !knownWordSet.has(String(w.lemma || w.word).toLowerCase()));
+    const hiddenCount = allWords.length - visibleWords.length;
+    if (visibleWords.length || hiddenCount > 0) {
+      const wordRows = visibleWords
+        .map((w) => {
+          const lemma = w.lemma || w.word;
+          const saveId = `word:${lemma.toLowerCase()}`;
+          const saved = savedIdSet.has(saveId);
+          const collocBadge = w.in_collocation
+            ? ` <span style="font-size:10.5px;color:#8fd4a4;margin-left:4px" title="コロケーションの一部">🔗 ${escapeHtml(w.in_collocation)}</span>`
+            : "";
+          return `
+            <tr>
+              <td style="white-space:nowrap;font-weight:700">
+                <span class="clickable-word" data-jump-word="${escapeHtml(lemma)}" data-from-sentence="1" style="color:var(--yellow)">${escapeHtml(w.word)}</span>
+                <button type="button" class="btn mini" data-speak="${escapeHtml(w.word)}" title="読み上げ" style="margin-left:4px">🔊</button>
+              </td>
+              <td style="white-space:nowrap"><span class="cefr-badge cefr-${escapeHtml(w.level || "")}">${escapeHtml(w.level || "-")}</span></td>
+              <td style="color:#d3dbe7">${escapeHtml(w.ja || "")}${collocBadge}</td>
+              <td style="white-space:nowrap;text-align:right">
+                <button type="button" class="btn mini" data-jump-word="${escapeHtml(lemma)}" data-from-sentence="1" title="${escapeHtml(lemma)} の辞書・派生語ツリーを開く">🌳 ツリー</button>
+                <button type="button" class="btn mini" data-dict-save-id="${escapeHtml(saveId)}" data-dict-save-kind="word" data-dict-save-term="${escapeHtml(lemma)}" data-dict-save-ja="${escapeHtml(w.ja || "")}" data-dict-save-level="${escapeHtml(w.level || "")}" data-dict-save-sent="${escapeHtml(text)}" style="color:${saved ? "#f5c542" : "#9aa3b2"};border-color:${saved ? "#8a6d20" : "#46536b"}">${saved ? "★" : "☆"}</button>
+                <button type="button" class="btn mini" data-dict-known="${escapeHtml(lemma)}" data-dict-known-short="1" title="既知に登録">✓ 既知</button>
+              </td>
+            </tr>`;
+        })
+        .join("");
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>📚 抽出された単語 (${visibleWords.length})</span>${hiddenCount > 0 ? `<span style="font-size:11px;color:var(--dim)">既知単語 ${hiddenCount} 語を除外</span>` : ""}</div>
+          ${visibleWords.length ? `<table class="dict-word-table">${wordRows}</table>` : `<div style="font-size:12px;color:var(--muted)">指定レベル以上の未知単語はありません（上のレベル切替で「すべて」も選べます）。</div>`}
+        </div>`);
+    }
+
+    if ((data.chunks?.length || 0) >= 2) {
+      const chHtml = UI.renderChunksInnerHtml(data.chunks, renderSentenceClickableWords);
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>✂ チャンク区切り</span></div>
+          <div class="chunk-box">${chHtml}</div>
+        </div>`);
+    }
+
+    if (data.grammar?.length) {
+      const gHtml = UI.renderGrammarItemsHtml(data.grammar, {
+        itemClass: "grammar-item",
+        descStyle: "color:#d3dbe7;margin-top:3px;line-height:1.5",
+      });
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>📐 文法ポイント (${data.grammar.length})</span></div>
+          ${gHtml}
+        </div>`);
+    }
+
+    if (fallbackSuggestions.length > 0) {
+      cards.push(`
+        <div class="card">
+          <div class="card-title"><span>💡 近い見出し語候補</span></div>
+          <div class="chips-row" style="margin-top:0">
+            ${fallbackSuggestions
+              .map(
+                (s) =>
+                  `<button type="button" class="chip-btn" data-jump-word="${escapeHtml(s.word)}" data-from-sentence="1">${escapeHtml(s.word)}${s.ja ? ` (${escapeHtml(s.ja.slice(0, 18))})` : ""}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`);
+    }
+
+    $content.innerHTML = cards.join("");
+  }
+
+  async function loadSentenceAnalysis(text, { minLevel = null, fallbackSuggestions = [] } = {}) {
+    const cleanText = String(text || "").replace(/\s+/g, " ").trim();
+    if (!cleanText) return;
+    const lv = minLevel || defaultMinLevel || "B1";
+    $content.innerHTML = `<div class="card empty-state">文章「${escapeHtml(cleanText.slice(0, 60))}${cleanText.length > 60 ? "..." : ""}」を解析中...</div>`;
+    try {
+      const r = await apiCall(
+        "analyze_text",
+        {
+          text: cleanText,
+          min_level: lv,
+          show_basic_grammar: showBasicGrammar ? true : null,
+        },
+        { timeoutMs: 25000 }
+      );
+      if (!r.ok) {
+        throw new Error(r.data?.detail || `HTTP ${r.status}`);
+      }
+      renderSentenceAnalysis(r.data?.text || cleanText, r.data, { minLevel: lv, fallbackSuggestions });
+    } catch (e) {
+      $content.innerHTML = `
+        <div class="card">
+          <div class="msg-warn">
+            文章解析に接続できません (${escapeHtml(e.message || e)})。<br>` +
+            `初回のみ配布フォルダの <code>install_autostart.bat</code> を実行してブラウザと接続するか、右上の「サーバー起動」からバックエンドを起動してください。
+          </div>
+        </div>`;
+      refreshServerStatus();
+    }
+  }
+
+  async function translateCurrentSentence() {
+    if (!currentSentenceState || currentSentenceState.translateLoading) return;
+    const st = currentSentenceState;
+    const form = st.translateForm || "plain";
+    const outEl = document.getElementById("sent_tr_out");
+    const trBtn = document.getElementById("sent_translate_btn");
+
+    if (st.translationByForm?.[form]) {
+      if (outEl) outEl.innerHTML = renderSentenceTrOutHtml();
+      return;
+    }
+
+    st.translateLoading = true;
+    st.translateError = null;
+    if (trBtn) trBtn.disabled = true;
+    if (outEl) outEl.innerHTML = renderSentenceTrOutHtml();
+
+    try {
+      const r = await apiCall(
+        "translate",
+        { text: st.text, context: "", form, target_lang: "ja" },
+        { timeoutMs: 60000 }
+      );
+      if (currentSentenceState !== st) return;
+      st.translateLoading = false;
+      if (trBtn) trBtn.disabled = false;
+      if (!r.ok) {
+        st.translateError = {
+          message: r.data?.detail || `HTTP ${r.status}`,
+          setupGuide: r.data?.setup_guide || null,
+        };
+      } else {
+        st.translationByForm[form] = r.data;
+        const saveBtn = document.getElementById("sent_save_sentence_btn");
+        if (saveBtn && r.data?.translation) {
+          saveBtn.dataset.dictSaveJa = String(r.data.translation);
+        }
+      }
+      const curOut = document.getElementById("sent_tr_out");
+      if (curOut) curOut.innerHTML = renderSentenceTrOutHtml();
+    } catch (e) {
+      if (currentSentenceState !== st) return;
+      st.translateLoading = false;
+      if (trBtn) trBtn.disabled = false;
+      st.translateError = { message: String(e?.message || e), setupGuide: null };
+      const curOut = document.getElementById("sent_tr_out");
+      if (curOut) curOut.innerHTML = renderSentenceTrOutHtml();
+    }
+  }
+
+  async function loadWord(rawWord, { pushUrl = true, minLevel = null, fromSentence = false, forceSentence = false } = {}) {
+    const w = String(rawWord || "").replace(/\s+/g, " ").trim();
     if (!w) return;
     hideSuggest();
+    stopActiveExampleRequest({ notifyBackend: true, clearUi: false });
+
+    const treatAsSentence = forceSentence || isLikelySentence(w);
+    if (treatAsSentence) {
+      lastSentenceReturnText = null;
+    } else if (!fromSentence) {
+      lastSentenceReturnText = null;
+    }
+
     $input.value = w;
     if (pushUrl) {
       const nextUrl = `${location.pathname}?word=${encodeURIComponent(w)}`;
       history.pushState({ word: w }, "", nextUrl);
     }
+
+    if (treatAsSentence) {
+      await loadSentenceAnalysis(w, { minLevel });
+      return;
+    }
+
     $content.innerHTML = `<div class="card empty-state">「${escapeHtml(w)}」を検索中...</div>`;
 
     try {
-      const res = await fetch(`${backendUrl}/dict/entry?word=${encodeURIComponent(w)}`);
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${res.status}`);
+      const r = await apiCall("dict_entry", { word: w }, { timeoutMs: 12000 });
+      if (!r.ok) {
+        throw new Error(r.data?.detail || `HTTP ${r.status}`);
       }
-      const data = await res.json();
+      const data = r.data;
+      if (!data.found && w.split(/\s+/).filter(Boolean).length >= 2) {
+        await loadSentenceAnalysis(w, { minLevel, fallbackSuggestions: data.suggestions || [] });
+        return;
+      }
       renderEntry(data);
       if (data.found) {
         pushHistory(data.word);
@@ -700,8 +987,8 @@
       $content.innerHTML = `
         <div class="card">
           <div class="msg-warn">
-            サーバーに接続できません (${escapeHtml(e.message || e)})。右上の「サーバー起動」を押すか、` +
-            `<code>start_server.bat</code> を起動してから再検索してください。
+            辞書に接続できません (${escapeHtml(e.message || e)})。<br>` +
+            `初回のみ配布フォルダの <code>install_autostart.bat</code> を実行してブラウザと接続するか、右上の「サーバー起動」からバックエンドを起動してください。
           </div>
         </div>`;
       refreshServerStatus();
@@ -738,14 +1025,18 @@
     }
   });
 
-  $input.addEventListener("input", () => {
+  function scheduleSuggest(val) {
     clearTimeout(suggestTimer);
-    const val = $input.value.trim();
-    if (val.length < 2) {
+    const q = String(val || "").trim();
+    if (q.length < 2 || isLikelySentence(q)) {
       hideSuggest();
       return;
     }
-    suggestTimer = setTimeout(() => fetchSuggest(val), 180);
+    suggestTimer = setTimeout(() => fetchSuggest(q), 180);
+  }
+
+  $input.addEventListener("input", () => {
+    scheduleSuggest($input.value);
   });
 
   $input.addEventListener("keydown", (e) => {
@@ -765,6 +1056,49 @@
     $suggest.querySelectorAll(".suggest-item").forEach((el, idx) => {
       el.classList.toggle("active", idx === activeSuggestIdx);
     });
+  });
+
+  // ページ内のどこにいてもクリックせずそのまま入力・Ctrl+V 貼り付けで検索できるようにする
+  document.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const active = document.activeElement;
+    if (active === $input) return;
+    if (active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable)) return;
+
+    if (e.key === "/") {
+      e.preventDefault();
+      $input.focus();
+      $input.select();
+      return;
+    }
+    if (e.key === "Backspace") {
+      e.preventDefault();
+      $input.focus();
+      $input.value = $input.value.slice(0, -1);
+      scheduleSuggest($input.value);
+      return;
+    }
+    if (e.key.length === 1 && /^[a-zA-Z0-9'\-]$/.test(e.key)) {
+      e.preventDefault();
+      $input.focus();
+      $input.value = e.key;
+      $input.setSelectionRange(1, 1);
+      scheduleSuggest($input.value);
+    }
+  });
+
+  document.addEventListener("paste", (e) => {
+    const active = document.activeElement;
+    if (active === $input) return;
+    if (active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable)) return;
+    const raw = e.clipboardData?.getData("text") || "";
+    const cleaned = raw.replace(/\s+/g, " ").trim().slice(0, 400);
+    if (cleaned) {
+      e.preventDefault();
+      $input.focus();
+      $input.value = cleaned;
+      loadWord(cleaned);
+    }
   });
 
   $suggest.addEventListener("mousedown", (e) => {
@@ -792,6 +1126,32 @@
   });
 
   $content.addEventListener("click", (e) => {
+    if (e.target.closest("#back_to_sentence_btn") && lastSentenceReturnText) {
+      loadWord(lastSentenceReturnText, { forceSentence: true });
+      return;
+    }
+
+    if (e.target.closest("#sent_translate_btn")) {
+      translateCurrentSentence();
+      return;
+    }
+
+    if (e.target.closest("#sent_form_btn") && currentSentenceState) {
+      const st = currentSentenceState;
+      st.translateForm = st.translateForm === "plain" ? "polite" : "plain";
+      st.translateError = null;
+      const formBtn = document.getElementById("sent_form_btn");
+      if (formBtn) formBtn.textContent = st.translateForm === "plain" ? "常体" : "敬体";
+      const outEl = document.getElementById("sent_tr_out");
+      if (outEl) outEl.innerHTML = renderSentenceTrOutHtml();
+      const saveBtn = document.getElementById("sent_save_sentence_btn");
+      const cached = st.translationByForm?.[st.translateForm];
+      if (saveBtn && cached?.translation) {
+        saveBtn.dataset.dictSaveJa = String(cached.translation);
+      }
+      return;
+    }
+
     const speakBtn = e.target.closest("[data-speak]");
     if (speakBtn) {
       e.stopPropagation();
@@ -807,7 +1167,8 @@
         saveBtn.dataset.dictSaveKind,
         saveBtn.dataset.dictSaveTerm,
         saveBtn.dataset.dictSaveJa,
-        saveBtn.dataset.dictSaveLevel || ""
+        saveBtn.dataset.dictSaveLevel || "",
+        saveBtn.dataset.dictSaveSent || ""
       );
       return;
     }
@@ -821,13 +1182,17 @@
 
     const jumpBtn = e.target.closest("[data-jump-word]");
     if (jumpBtn) {
-      loadWord(jumpBtn.dataset.jumpWord);
+      const fromSent = Boolean(jumpBtn.dataset.fromSentence);
+      if (fromSent && currentSentenceState?.text) {
+        lastSentenceReturnText = currentSentenceState.text;
+      }
+      loadWord(jumpBtn.dataset.jumpWord, { fromSentence: fromSent || Boolean(lastSentenceReturnText) });
       return;
     }
 
     const treeNode = e.target.closest("[data-tree-word]");
     if (treeNode) {
-      loadWord(treeNode.dataset.treeWord);
+      loadWord(treeNode.dataset.treeWord, { fromSentence: Boolean(lastSentenceReturnText) });
       return;
     }
 
@@ -865,6 +1230,13 @@
     }
   });
 
+  $content.addEventListener("change", (e) => {
+    const lvSel = e.target.closest("#sent_level_select");
+    if (lvSel && currentSentenceState?.text) {
+      loadSentenceAnalysis(currentSentenceState.text, { minLevel: lvSel.value });
+    }
+  });
+
   window.addEventListener("popstate", (e) => {
     const params = new URLSearchParams(location.search);
     const w = e.state?.word || params.get("word") || "";
@@ -872,6 +1244,11 @@
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "sync") {
+      if (changes.minLevel) defaultMinLevel = changes.minLevel.newValue || "B1";
+      if (changes.showBasicGrammar) showBasicGrammar = changes.showBasicGrammar.newValue ?? null;
+      return;
+    }
     if (area !== "local") return;
     if (changes.savedItems) {
       savedIdSet = new Set((changes.savedItems.newValue || []).map((x) => x.id));

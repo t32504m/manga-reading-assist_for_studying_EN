@@ -10,6 +10,7 @@
     --bg: #161b24;
     --card: #1f2530;
     --card-hover: #242b38;
+    --panel-sub: #171d27;
     --border: #3a4254;
     --border-subtle: #2b3343;
     --text: #e8eaed;
@@ -18,6 +19,7 @@
     --text-dim: #6b7584;
     --accent: #e8762d;
     --accent-hover: #f2843d;
+    --blue: #5c8be6;
     --danger: #c0392b;
     --danger-soft: rgba(231, 76, 60, 0.16);
     --ok: #27733b;
@@ -36,9 +38,9 @@
   }
 
   .container {
-    max-width: 920px;
+    max-width: 960px;
     margin: 0 auto;
-    padding: 24px 20px 48px;
+    padding: 24px 20px 52px;
   }
 
   header {
@@ -74,6 +76,37 @@
     font-size: 12px;
     color: var(--text-muted);
   }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .server-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--panel-sub);
+    color: var(--text-muted);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-dim);
+  }
+
+  .dot.ok { background: #3fb950; }
+  .dot.warn { background: #e8762d; animation: mra-pulse 1s infinite; }
+  .dot.err { background: #d9534f; }
+  @keyframes mra-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 
   .tabs {
     display: flex;
@@ -179,6 +212,11 @@
     white-space: nowrap;
   }
 
+  .btn-sm {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
   .btn:hover:not(:disabled) {
     filter: brightness(1.12);
   }
@@ -240,7 +278,7 @@
   .card-heading {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     flex-wrap: wrap;
     min-width: 0;
   }
@@ -289,24 +327,90 @@
     color: #bfe3c8;
   }
 
-  .speak-btn {
+  .clickable-word {
+    cursor: pointer;
+    border-bottom: 1px dotted rgba(160, 180, 210, 0.45);
+    border-radius: 2px;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+  }
+
+  .clickable-word:hover {
+    background: rgba(92, 139, 230, 0.2);
+    color: #fff;
+    border-bottom-color: #9cc0ff;
+  }
+
+  .speak-btn,
+  .card-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 2px 6px;
+    gap: 3px;
+    padding: 2px 7px;
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--bg);
     color: var(--text-muted);
-    font-size: 12px;
-    line-height: 1.2;
+    font-size: 11px;
+    line-height: 1.25;
     cursor: pointer;
     flex-shrink: 0;
+    white-space: nowrap;
+    transition: border-color 0.12s, color 0.12s, background 0.12s;
   }
 
-  .speak-btn:hover {
+  .speak-btn:hover:not(:disabled),
+  .card-btn:hover:not(:disabled) {
     color: var(--text);
     border-color: var(--accent);
+  }
+
+  .card-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .card-btn.primary {
+    background: #213457;
+    border-color: #3f63a8;
+    color: #cfe0ff;
+  }
+
+  .card-btn.primary:hover:not(:disabled) {
+    background: #2a4370;
+    border-color: var(--blue);
+    color: #fff;
+  }
+
+  .card-btn.active {
+    background: #2d6cdf;
+    border-color: #2d6cdf;
+    color: #fff;
+  }
+
+  .card-btn.accent {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .card-btn.green {
+    background: #224b37;
+    border-color: #2f6f4f;
+    color: #c8f0d8;
+  }
+
+  .card-btn.green:hover:not(:disabled) {
+    background: #2a5d44;
+    border-color: #3d8e65;
+    color: #fff;
+  }
+
+  .card-btn.danger {
+    background: #6c2424;
+    border-color: #a83c3c;
+    color: #ffd9d6;
   }
 
   .level-badge {
@@ -323,7 +427,7 @@
   .card-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-shrink: 0;
   }
 
@@ -362,15 +466,294 @@
     word-break: break-word;
   }
 
+  .ja-row {
+    margin-top: 7px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ja-edit-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--panel-sub);
+    border: 1px solid var(--border);
+  }
+
+  .ja-edit-textarea {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: #10141c;
+    color: var(--text);
+    font-size: 13px;
+    font-family: inherit;
+    line-height: 1.45;
+    resize: vertical;
+    outline: none;
+  }
+
+  .ja-edit-textarea:focus {
+    border-color: var(--blue);
+  }
+
+  .ja-edit-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
   .sentence-box {
     margin-top: 8px;
     padding: 7px 10px;
     border-radius: 6px;
     background: var(--bg);
     border-left: 2px solid var(--accent);
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--text-muted);
     word-break: break-word;
+  }
+
+  .sentence-box-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .sentence-box-text {
+    flex: 1;
+    min-width: 180px;
+    line-height: 1.55;
+  }
+
+  .sentence-box-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  /* 即席辞書ボックス (単語単体クリック) */
+  .lookup-strip {
+    margin-top: 9px;
+    padding: 9px 11px;
+    border-radius: 6px;
+    background: var(--panel-sub);
+    border: 1px solid #41506b;
+    font-size: 12.5px;
+  }
+
+  .lookup-strip-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .lookup-headword {
+    font-weight: 700;
+    font-size: 14px;
+    color: #f5c57a;
+  }
+
+  .lookup-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .lookup-strip-ja {
+    margin-top: 4px;
+    color: var(--text);
+    line-height: 1.5;
+  }
+
+  /* インライン解析ドロワー */
+  .analysis-drawer {
+    margin-top: 10px;
+    padding: 11px 12px;
+    border-radius: 7px;
+    background: var(--panel-sub);
+    border: 1px solid #3c4a63;
+  }
+
+  .analysis-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+    margin-bottom: 9px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .analysis-bar-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #9cc0ff;
+  }
+
+  .analysis-level-select {
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .analysis-sec {
+    margin-bottom: 10px;
+  }
+
+  .analysis-sec:last-child {
+    margin-bottom: 0;
+  }
+
+  .analysis-sec-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+  }
+
+  .analysis-chunks-box {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+
+  .analysis-word-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  .analysis-word-table td {
+    padding: 3px 6px 3px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    vertical-align: middle;
+  }
+
+  .analysis-word-table tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .analysis-expr-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+    font-size: 12.5px;
+  }
+
+  .analysis-grammar-item {
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background: var(--bg);
+    border-left: 2px solid var(--blue);
+    font-size: 12px;
+  }
+
+  .analysis-tr-box {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .analysis-tr-out {
+    margin-top: 6px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #bfe3c8;
+  }
+
+  .analysis-ask-panel {
+    margin-top: 9px;
+    padding: 9px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid #323c4e;
+  }
+
+  .ask-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 6px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid #262f40;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .ask-presets {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+
+  .ask-input-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .ask-input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: #10141c;
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+  }
+
+  .ask-input:focus {
+    border-color: var(--blue);
+  }
+
+  .ask-thread {
+    margin-top: 7px;
+    max-height: 240px;
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+
+  .ask-bubble-user {
+    margin-top: 6px;
+    padding: 5px 8px;
+    border-radius: 5px;
+    background: rgba(92, 139, 230, 0.16);
+    border-left: 2px solid var(--blue);
+    color: #b8d4ff;
+    font-size: 11.5px;
+  }
+
+  .ask-bubble-bot {
+    margin-top: 4px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.05);
+    color: #eef2f7;
+    font-size: 12px;
   }
 
   .chips-wrap {
@@ -394,6 +777,15 @@
   .chip:hover {
     border-color: #525d75;
     background: var(--card-hover);
+  }
+
+  .chip-word {
+    cursor: pointer;
+  }
+
+  .chip-word:hover {
+    text-decoration: underline;
+    color: #9cc0ff;
   }
 
   .chip-remove {
@@ -462,7 +854,15 @@
     <header>
       <div class="title-wrap">
         <h1><span class="title-dot"></span>Manga Reading Assistant — 保存・既知語管理</h1>
-        <p class="subtitle">吹き出しから保存した語句・表現・セリフの振り返りと、既知リストの解除ができます</p>
+        <p class="subtitle">単語クリックで即辞書引き・セリフや例文のインライン解析・訳の補完編集ができます</p>
+      </div>
+      <div class="header-actions">
+        <span class="server-pill" id="server-pill">
+          <span class="dot" id="server-dot"></span>
+          <span id="server-status-text">接続確認中...</span>
+        </span>
+        <button type="button" class="btn btn-sm" id="open-dict-btn">📖 辞書・ツリー</button>
+        <button type="button" class="btn btn-sm" id="open-options-btn">⚙ 設定</button>
       </div>
     </header>
 
@@ -514,6 +914,8 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="api_client.js"></script>
+  <script src="ui_shared.js"></script>
   <script src="saved.js"></script>
 </body>
 </html>

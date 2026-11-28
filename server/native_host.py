@@ -19,15 +19,25 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 if os.name == "nt":
     import msvcrt
+    try:
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+    except Exception:
+        pass
+
+_PROTO_OUT = sys.stdout.buffer
+_send_lock = threading.Lock()
 
 SERVER_DIR = Path(__file__).resolve().parent
 VENV_PYTHON = SERVER_DIR / "venv" / "Scripts" / "python.exe"
@@ -40,22 +50,35 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 
 
+def _read_exact(n: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sys.stdin.buffer.read(n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def _read_message() -> dict | None:
-    raw_len = sys.stdin.buffer.read(4)
+    raw_len = _read_exact(4)
     if not raw_len or len(raw_len) < 4:
         return None
     msg_len = struct.unpack("<I", raw_len)[0]
     if msg_len <= 0 or msg_len > 1024 * 1024:
         return None
-    raw = sys.stdin.buffer.read(msg_len)
+    raw = _read_exact(msg_len)
+    if raw is None:
+        return None
     return json.loads(raw.decode("utf-8"))
 
 
 def _send_message(payload: dict) -> None:
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    sys.stdout.buffer.write(struct.pack("<I", len(encoded)))
-    sys.stdout.buffer.write(encoded)
-    sys.stdout.buffer.flush()
+    frame = struct.pack("<I", len(encoded)) + encoded
+    with _send_lock:
+        _PROTO_OUT.write(frame)
+        _PROTO_OUT.flush()
 
 
 @contextlib.contextmanager
@@ -323,6 +346,165 @@ def _kill_server() -> dict:
     }
 
 
+def _handle_bridge_request(msg: dict) -> None:
+    import services
+
+    req_id = msg.get("id")
+    action = str(msg.get("action") or "")
+
+    def reply_ok(data) -> None:
+        _send_message({"id": req_id, "ok": True, "data": data})
+
+    def reply_err(err_msg: str, setup_guide: dict | None = None) -> None:
+        payload: dict = {"id": req_id, "ok": False, "error": err_msg}
+        if setup_guide is not None:
+            payload["setup_guide"] = setup_guide
+        _send_message(payload)
+
+    def _run_async_service(fn, *args, **kwargs) -> None:
+        try:
+            reply_ok(fn(*args, **kwargs))
+        except services.ServiceError as exc:
+            reply_err(exc.detail, exc.setup_guide)
+        except Exception as exc:
+            reply_err(str(exc))
+
+    try:
+        if action == "ping":
+            reply_ok({"pong": True})
+            return
+
+        if action == "dict_suggest":
+            reply_ok(services.dict_suggest_service(str(msg.get("q") or ""), limit=int(msg.get("limit") or 12)))
+            return
+
+        if action == "dict_entry":
+            try:
+                reply_ok(services.dict_entry_service(str(msg.get("word") or "")))
+            except services.ServiceError as exc:
+                reply_err(exc.detail, exc.setup_guide)
+            return
+
+        if action == "dict_lookup":
+            reply_ok(services.dict_lookup_service(
+                str(msg.get("word") or ""),
+                context=str(msg.get("context") or ""),
+                prefer_fast=True,
+            ))
+            return
+
+        if action == "llm_status":
+            reply_ok(services.llm_status_service())
+            return
+
+        if action == "cancel_ask":
+            reply_ok(services.cancel_ask_service(str(msg.get("request_id") or "")))
+            return
+
+        if action == "analyze_text":
+            reply_ok(services.analyze_text_service(
+                str(msg.get("text") or ""),
+                min_level=str(msg.get("min_level") or "B1"),
+                region_id=msg.get("region_id"),
+                show_basic_grammar=msg.get("show_basic_grammar"),
+                clean_mode="input",
+            ))
+            return
+
+        if action == "dict_examples":
+            # Windows OpenBLAS / Python import lock 競合を避けるためメインスレッドで事前 import
+            import asker  # noqa: F401
+
+            threading.Thread(
+                target=_run_async_service,
+                args=(
+                    services.dict_examples_service,
+                    str(msg.get("word") or ""),
+                ),
+                kwargs={
+                    "pos": str(msg.get("pos") or ""),
+                    "family_words": msg.get("family_words"),
+                    "style": str(msg.get("style") or "standard"),
+                    "request_id": msg.get("request_id"),
+                },
+                daemon=True,
+            ).start()
+            return
+
+        if action == "ask":
+            import asker  # noqa: F401
+
+            threading.Thread(
+                target=_run_async_service,
+                args=(
+                    services.ask_service,
+                    str(msg.get("text") or ""),
+                    str(msg.get("question") or ""),
+                ),
+                kwargs={
+                    "context": str(msg.get("context") or ""),
+                    "translation": str(msg.get("translation") or ""),
+                    "history": msg.get("history"),
+                    "request_id": msg.get("request_id"),
+                    "region_id": msg.get("region_id"),
+                },
+                daemon=True,
+            ).start()
+            return
+
+        if action == "translate":
+            import asker  # noqa: F401
+            import translator  # noqa: F401
+
+            threading.Thread(
+                target=_run_async_service,
+                args=(services.translate_service, str(msg.get("text") or "")),
+                kwargs={
+                    "context": str(msg.get("context") or ""),
+                    "form": str(msg.get("form") or "plain"),
+                    "target_lang": str(msg.get("target_lang") or "ja"),
+                    "glossary": msg.get("glossary"),
+                    "region_id": msg.get("region_id"),
+                },
+                daemon=True,
+            ).start()
+            return
+
+        reply_err(f"unknown bridge action: {action}")
+    except Exception as exc:
+        reply_err(str(exc))
+
+
+def _run_bridge_loop(init_msg: dict) -> None:
+    """
+    YOLO/Surya/FastAPI 重サーバーを起動せずに、辞書・NLP解析・LLM・翻訳を
+    Native Messaging 上の永続双方向プロセスとして軽量実行する。
+    """
+    sys.stdout = sys.stderr
+    server_str = str(SERVER_DIR)
+    if server_str not in sys.path:
+        sys.path.insert(0, server_str)
+
+    _send_message({"id": init_msg.get("id"), "ok": True, "bridge": True})
+    try:
+        while True:
+            try:
+                msg = _read_message()
+            except Exception as exc:
+                _send_message({"id": None, "ok": False, "error": f"invalid frame: {exc}"})
+                continue
+            if msg is None:
+                break
+            _handle_bridge_request(msg)
+    finally:
+        tr_mod = sys.modules.get("translator")
+        if tr_mod is not None and hasattr(tr_mod, "shutdown"):
+            try:
+                tr_mod.shutdown()
+            except Exception:
+                pass
+
+
 def main() -> None:
     try:
         msg = _read_message()
@@ -330,6 +512,9 @@ def main() -> None:
             _send_message({"ok": False, "error": "empty message"})
             return
         action = msg.get("action", "start")
+        if action == "bridge_init":
+            _run_bridge_loop(msg)
+            return
         host = str(msg.get("host") or "127.0.0.1")
         port = int(msg.get("port") or 8000)
         if action == "ping":

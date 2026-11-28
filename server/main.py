@@ -58,8 +58,8 @@ import annotator
 import asker
 import config_store
 import dictionary
+import services
 import translator
-import word_family
 from schemas import (
     AnalyzeRequest,
     AnalyzeTextRequest,
@@ -332,19 +332,16 @@ def _b64png(img: Image.Image) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _clean_ocr_text(text: str) -> str:
-    """OCR結果の軽いクリーニング。英語マンガ向けに非テキストのゴミを除く。"""
-    text = text.replace("�", "").strip()  # 文字化け(U+FFFD)除去
-    # 行末ハイフンによる分断語を結合: "OVER- ZEALOUS" → "OVERZEALOUS"
-    text = re.sub(r"(\w)-\s+(\w)", r"\1\2", text)
-    # 吹き出し枠線誤認識による孤立スラッシュ/パイプを除去
-    text = re.sub(r"^\s*[/\\|]+\s+", "", text)
-    text = re.sub(r"\s+[/\\|]+\s*$", "", text)
-    text = re.sub(r"[ \t]{2,}", " ", text).strip()
-    # ラテン文字を1つも含まないものは効果音等のゴミとみなし破棄
-    if not any("a" <= c.lower() <= "z" for c in text):
-        return ""
-    return text
+_clean_ocr_text = services.clean_ocr_text
+
+
+def _service_error_response(exc: services.ServiceError) -> JSONResponse:
+    if exc.setup_guide is not None:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "setup_guide": exc.setup_guide},
+        )
+    raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 def _center_in(box: dict, region: dict) -> bool:
@@ -482,7 +479,7 @@ def test_llm_connection_endpoint(req: LlmTestRequest):
 @app.get("/llm/status")
 def llm_status_endpoint():
     """現在の LLM 利用可否と未設定・未導入時のセットアップ案内を返す。"""
-    return asker.get_llm_readiness()
+    return services.llm_status_service()
 
 
 @app.post("/shutdown")
@@ -629,20 +626,20 @@ def ocr_vlm_endpoint(req: WordsRequest):
 def lookup_endpoint(req: LookupRequest):
     """UI逃げ道: OCRテキスト中の任意の1語を即座に辞書引きする(1ms級・LLM不使用)。"""
     _wait_ready_event(_ocr_ready_event, "辞書/NLPモデル")
-    return annotator.lookup_word(req.word, context_text=req.context)
+    return services.dict_lookup_service(req.word, context=req.context, prefer_fast=False)
 
 
 @app.post("/analyze_text")
 def analyze_text_endpoint(req: AnalyzeTextRequest):
     """連結した複数吹き出しやユーザー編集後のテキストを再OCRなしで即座に解析する(LLM不使用)。"""
     _wait_ready_event(_ocr_ready_event, "NLP/辞書モデル")
-    cleaned = _clean_ocr_text(req.text)
-    return {
-        "region_id": req.region_id,
-        "text": cleaned,
-        "ocr_repairs": [],
-        **annotator.analyze_text(cleaned, min_level=req.min_level, show_basic_grammar=req.show_basic_grammar),
-    }
+    return services.analyze_text_service(
+        req.text,
+        min_level=req.min_level,
+        region_id=req.region_id,
+        show_basic_grammar=req.show_basic_grammar,
+        clean_mode="ocr",
+    )
 
 
 # ============================================================
@@ -652,22 +649,17 @@ def analyze_text_endpoint(req: AnalyzeTextRequest):
 @app.post("/translate")
 def translate_endpoint(req: TranslateRequest):
     """ボタン押下時のみ呼び出される全文翻訳エンドポイント。"""
-    if req.form not in ("plain", "polite", ""):
-        raise HTTPException(status_code=400, detail=f"不正な form 指定: {req.form}")
     try:
-        result = translator.translate(
+        return services.translate_service(
             req.text,
             context=req.context,
             form=req.form or "plain",
             target_lang=req.target_lang or "ja",
             glossary=req.glossary,
+            region_id=req.region_id,
         )
-        return {"region_id": req.region_id, **result}
-    except Exception as e:
-        return JSONResponse(
-            status_code=503,
-            content={"detail": f"翻訳エラー: {e}", "setup_guide": asker.build_setup_guide(str(e), feature="translator")},
-        )
+    except services.ServiceError as exc:
+        return _service_error_response(exc)
 
 
 # ============================================================
@@ -678,29 +670,23 @@ def translate_endpoint(req: TranslateRequest):
 def ask_endpoint(req: AskRequest):
     """「なぜこの表現？」などの英語学習の疑問にローカル汎用LLMでオンデマンド回答する。"""
     try:
-        result = asker.ask(
+        return services.ask_service(
             req.text,
             req.question,
             context=req.context,
             translation=req.translation,
             history=req.history,
             request_id=req.request_id,
+            region_id=req.region_id,
         )
-        return {"region_id": req.region_id, "request_id": req.request_id, **result}
-    except asker.AskCancelledError:
-        return {"region_id": req.region_id, "request_id": req.request_id, "cancelled": True}
-    except Exception as e:
-        return JSONResponse(
-            status_code=503,
-            content={"detail": f"質問エラー: {e}", "setup_guide": asker.build_setup_guide(str(e), feature="ask")},
-        )
+    except services.ServiceError as exc:
+        return _service_error_response(exc)
 
 
 @app.post("/ask/cancel")
 def cancel_ask_endpoint(req: AskCancelRequest):
     """進行中の /ask 質問生成を中断する。"""
-    cancelled = asker.cancel_ask(req.request_id)
-    return {"ok": True, "cancelled": cancelled, "request_id": req.request_id}
+    return services.cancel_ask_service(req.request_id)
 
 
 # ============================================================
@@ -710,41 +696,28 @@ def cancel_ask_endpoint(req: AskCancelRequest):
 @app.get("/dict/suggest")
 def dict_suggest_endpoint(q: str = "", limit: int = 12):
     """見出し語の前方一致サジェストを返す (インクリメンタル検索用)。"""
-    safe_limit = min(max(int(limit or 12), 1), 25)
-    db = dictionary.get_dict()
-    return {
-        "q": q,
-        "items": db.suggest_headwords(q, limit=safe_limit),
-    }
+    return services.dict_suggest_service(q, limit=limit)
 
 
 @app.get("/dict/entry")
 def dict_entry_endpoint(word: str = ""):
     """指定単語の意味(品詞別)・IPA発音・派生語ツリー・関連イディオム/句動詞を返す。"""
-    w = (word or "").strip()
-    if not w:
-        raise HTTPException(status_code=400, detail="検索する英単語を入力してください。")
-    return word_family.get_dictionary_entry(w, dictionary.get_dict())
+    try:
+        return services.dict_entry_service(word)
+    except services.ServiceError as exc:
+        return _service_error_response(exc)
 
 
 @app.post("/dict/examples")
 def dict_examples_endpoint(req: DictExamplesRequest):
     """選択中の単語・派生語に対して LLM で自然な例文と解説を生成する (/ask/cancel で中断可)。"""
     try:
-        result = asker.generate_examples(
+        return services.dict_examples_service(
             req.word,
             pos=req.pos or "",
             family_words=req.family_words,
             style=req.style or "standard",
             request_id=req.request_id,
         )
-        return {"request_id": req.request_id, **result}
-    except asker.AskCancelledError:
-        return {"word": req.word, "request_id": req.request_id, "cancelled": True}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        return JSONResponse(
-            status_code=503,
-            content={"detail": f"例文生成エラー: {e}", "setup_guide": asker.build_setup_guide(str(e), feature="examples")},
-        )
+    except services.ServiceError as exc:
+        return _service_error_response(exc)
