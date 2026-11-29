@@ -5,9 +5,10 @@ Windows 10/11 向け配布後セットアップ & 環境診断スクリプト (�
   1. PyTorch (NVIDIA GPU 検出時は CUDA 12.4、未検出または --cpu 時は CPU 版) の導入
   2. Python 依存パッケージ (requirements.txt) & spaCy en_core_web_sm の導入
   3. YOLO 吹き出し / テキスト検出モデル の ONNX エクスポート (yolo_bubble.onnx / yolo_text.onnx)
-  4. PLaMo 3 Translate 0.8B 翻訳ローカル実行環境 (llama-server.exe 最小DLL + GGUF) の取得
-  5. 統合オフライン辞書 (server/data/dict.sqlite) の構築またはダウンロード
-  6. 導入状態の診断サマリ出力 (--check で変更なし・診断のみ実行)
+  4. Surya OCR 検出 / 認識モデルのローカル保存 (server/models/surya_det3, server/models/surya_rec2)
+  5. PLaMo 3 Translate 0.8B 翻訳ローカル実行環境 (llama-server.exe 最小DLL + GGUF) の取得
+  6. 統合オフライン辞書 (server/data/dict.sqlite) の構築またはダウンロード
+  7. 導入状態の診断サマリ出力 (--check で変更なし・診断のみ実行)
 
 使い方:
   python server/setup_env.py            # 未導入項目のみ自動セットアップ
@@ -160,6 +161,43 @@ def step_yolo_onnx(*, force: bool = False) -> None:
 
     print("[install] YOLO モデルを取得・ONNX へ変換中...")
     export_yolo_onnx.export_all()
+
+
+def step_surya_models(*, force: bool = False) -> None:
+    det_dst = MODELS_DIR / "surya_det3"
+    rec_dst = MODELS_DIR / "surya_rec2"
+    if not force and (det_dst / "config.json").is_file() and (rec_dst / "config.json").is_file():
+        print("[skip] Surya OCR ローカルモデル導入済 (server/models/surya_det3 + surya_rec2)")
+        return
+
+    from huggingface_hub import snapshot_download
+    from surya.settings import settings
+
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    targets = (
+        ("surya_det3", settings.DETECTOR_MODEL_CHECKPOINT, det_dst),
+        ("surya_rec2", settings.RECOGNITION_MODEL_CHECKPOINT, rec_dst),
+    )
+    for subdir, ckpt, dst in targets:
+        if not force and (dst / "config.json").is_file():
+            print(f"[skip] {subdir} 配置済")
+            continue
+        dst.mkdir(parents=True, exist_ok=True)
+        repo, rev = ckpt.split("@", 1) if "@" in ckpt else (ckpt, None)
+        loaded_from_cache = False
+        if not force:
+            try:
+                snapshot_download(repo, revision=rev, local_dir=str(dst), local_files_only=True)
+                loaded_from_cache = True
+                print(f"[ok] {subdir} をローカルキャッシュから {dst} へ配置しました")
+            except Exception:
+                loaded_from_cache = False
+        if not loaded_from_cache:
+            print(f"[download] {repo} ({rev or 'main'}) -> {dst} ...")
+            snapshot_download(repo, revision=rev, local_dir=str(dst), force_download=force)
+            print(f"[ok] {subdir} ダウンロード・配置完了: {dst}")
+        if not (dst / "config.json").is_file():
+            raise RuntimeError(f"Surya ローカルモデル配置に失敗しました: {dst / 'config.json'}")
 
 
 def _pick_llama_release_asset(releases: list[dict], *, force_cpu: bool) -> tuple[str, str, str]:
@@ -379,6 +417,24 @@ def run_diagnostics() -> int:
         "yolo_bubble.onnx + yolo_text.onnx" if (b_ok and t_ok) else "未生成",
     ))
 
+    s_det_ok = (MODELS_DIR / "surya_det3" / "config.json").is_file()
+    s_rec_ok = (MODELS_DIR / "surya_rec2" / "config.json").is_file()
+    if s_det_ok and s_rec_ok:
+        rows.append(("OK", "Surya OCR ローカルモデル", "server/models/surya_det3 + surya_rec2"))
+    else:
+        surya_src = "hub"
+        try:
+            if str(SERVER_DIR) not in sys.path:
+                sys.path.insert(0, str(SERVER_DIR))
+            import annotator
+            _, _, surya_src = annotator._resolve_surya_local_dirs()
+        except Exception:
+            pass
+        if surya_src == "local_cache":
+            rows.append(("OK", "Surya OCR ローカルモデル", "ローカル HF キャッシュ済 (setup.bat で server/models へ配置可)"))
+        else:
+            rows.append(("MISSING", "Surya OCR ローカルモデル", "未配置 (setup.bat で自動取得)"))
+
     d_ok = DICT_SQLITE_PATH.exists() and DICT_SQLITE_PATH.stat().st_size > 1024 * 1024
     rows.append((
         "OK" if d_ok else "MISSING",
@@ -434,6 +490,7 @@ def main() -> int:
     step_pytorch(force_cpu=args.cpu, force=args.force)
     step_requirements(force=args.force)
     step_yolo_onnx(force=args.force)
+    step_surya_models(force=args.force)
     if not args.skip_plamo:
         step_llama_bin(force_cpu=args.cpu, force=args.force)
         step_plamo_model(force=args.force)

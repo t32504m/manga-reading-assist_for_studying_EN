@@ -1224,7 +1224,19 @@ async function analyzeSelectionOnTab(tab, rawText) {
     await ensureContentScript(tab.id);
     await sendToTab(tab.id, { type: "MRA_ANALYZE_SELECTION", text: clean });
   } catch (e) {
-    console.warn("analyzeSelectionOnTab failed:", e);
+    // 拡張機能ページ (dict.html / saved.html) や chrome://・PDF ビューア等は content.js を注入できないため辞書ページへフォールバック
+    const dictBase = chrome.runtime.getURL("dict.html");
+    if ((tab.url || "").startsWith(dictBase)) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, { type: "MRA_DICT_LOAD_WORD", word: clean });
+        return;
+      } catch (_) {}
+    }
+    try {
+      await chrome.tabs.create({ url: `${dictBase}?word=${encodeURIComponent(clean)}` });
+    } catch (e2) {
+      console.warn("analyzeSelectionOnTab failed:", e, e2);
+    }
   }
 }
 
@@ -1233,17 +1245,17 @@ function setupContextMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "mra_analyze_selection",
-      title: "📖 「%s」を解析 (単語・熟語・文法)",
+      title: "📖 選択テキストを解析 (単語・熟語・文法)",
       contexts: ["selection"],
     });
     chrome.contextMenus.create({
       id: "mra_open_dict_selection",
-      title: "🌳 「%s」を辞書・派生語ツリーで開く",
+      title: "🌳 辞書・派生語ツリーで開く",
       contexts: ["selection"],
     });
     chrome.contextMenus.create({
       id: "mra_save_selection",
-      title: "★ 「%s」を単語帳に保存 (サーバー不要)",
+      title: "★ 単語帳に保存 (サーバー不要)",
       contexts: ["selection"],
     });
   });

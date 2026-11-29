@@ -267,8 +267,9 @@
     const cls = `tree-node${node.is_target ? " is-target" : ""}`;
     const children = Array.isArray(node.children) ? node.children : [];
     const descCount = children.length ? countTreeDescendants(node) : 0;
+    const startCollapsed = depth >= 1 && children.length > 0;
     const toggleBtnHtml = children.length
-      ? `<button type="button" class="tree-toggle-btn" data-tree-toggle="1" data-tree-depth="${depth}" aria-expanded="true" title="子単語を折りたたむ / 展開">▾</button>`
+      ? `<button type="button" class="tree-toggle-btn" data-tree-toggle="1" data-tree-depth="${depth}" aria-expanded="${!startCollapsed}" title="子単語を折りたたむ / 展開">${startCollapsed ? "▸" : "▾"}</button>`
       : "";
     const collapsedBadgeHtml = children.length
       ? `<span class="tree-collapsed-badge">+${descCount}語</span>`
@@ -287,7 +288,12 @@
       </div>`;
 
     const childHtml = children.length
-      ? `<ul class="tree-children">${children.map((ch) => `<li class="tree-branch">${renderTreeNodeHtml(ch, false, depth + 1)}</li>`).join("")}</ul>`
+      ? `<ul class="tree-children">${children
+          .map((ch) => {
+            const chCollapsed = Array.isArray(ch.children) && ch.children.length > 0;
+            return `<li class="tree-branch${chCollapsed ? " is-collapsed" : ""}">${renderTreeNodeHtml(ch, false, depth + 1)}</li>`;
+          })
+          .join("")}</ul>`
       : "";
     return boxHtml + childHtml;
   }
@@ -1359,6 +1365,12 @@
     if (changes.knownWords) {
       knownWordSet = new Set((changes.knownWords.newValue || []).map((w) => String(w).toLowerCase()));
       updateKnownButtonsInDom();
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === "MRA_DICT_LOAD_WORD" && msg.word) {
+      loadWord(msg.word);
     }
   });
 

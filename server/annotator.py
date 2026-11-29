@@ -21,6 +21,7 @@ import re
 import shutil
 import statistics
 import threading
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -52,6 +53,7 @@ OCR_ENGINE: str = "surya"
 TROCR_MODEL = "microsoft/trocr-large-printed"
 
 DATA_DIR = Path(__file__).parent / "data"
+MODELS_DIR = Path(__file__).parent / "models"
 EJDICT_PATH = DATA_DIR / "ejdict.tsv"
 _ejdict_src_env = os.environ.get("EJDICT_LOCAL_SRC", "").strip()
 EJDICT_LOCAL_SRC = Path(_ejdict_src_env) if _ejdict_src_env else None
@@ -130,6 +132,31 @@ def _get_trocr_models():
     return _trocr_processor, _trocr_model
 
 
+def _resolve_surya_local_dirs() -> tuple[str | None, str | None, str]:
+    """Surya の検出/認識モデルのローカルディレクトリを解決する（環境変数/server/models 優先、次点で HF ローカルキャッシュ）。"""
+    det_env = os.environ.get("SURYA_DET_DIR", "").strip()
+    rec_env = os.environ.get("SURYA_REC_DIR", "").strip()
+    det_local = Path(det_env) if det_env else (MODELS_DIR / "surya_det3")
+    rec_local = Path(rec_env) if rec_env else (MODELS_DIR / "surya_rec2")
+    if (det_local / "config.json").is_file() and (rec_local / "config.json").is_file():
+        return str(det_local), str(rec_local), "local_models"
+
+    try:
+        from huggingface_hub import snapshot_download
+        from surya.settings import settings
+
+        resolved: list[str] = []
+        for ckpt in (settings.DETECTOR_MODEL_CHECKPOINT, settings.RECOGNITION_MODEL_CHECKPOINT):
+            repo, rev = ckpt.split("@", 1) if "@" in ckpt else (ckpt, None)
+            snap_dir = snapshot_download(repo, revision=rev, local_files_only=True)
+            if not (Path(snap_dir) / "config.json").is_file():
+                return None, None, "hub"
+            resolved.append(str(snap_dir))
+        return resolved[0], resolved[1], "local_cache"
+    except Exception:
+        return None, None, "hub"
+
+
 def _get_surya_predictors():
     """Surya DetectionPredictor + RecognitionPredictor を初期化して返す。"""
     global _surya_det, _surya_rec
@@ -139,10 +166,41 @@ def _get_surya_predictors():
         from surya.recognition import RecognitionPredictor
         device = "cuda" if torch.cuda.is_available() else "cpu"
         dtype = torch.float16 if device == "cuda" else torch.float32
-        print(f"[annotator] Surya をロード中 (device={device}, dtype={dtype})...")
-        _surya_det = DetectionPredictor(device=device, dtype=dtype)
-        _surya_rec = RecognitionPredictor(device=device, dtype=dtype)
-        print("[annotator] Surya ロード完了")
+        det_dir, rec_dir, source = _resolve_surya_local_dirs()
+        local_mode = bool(det_dir and rec_dir)
+        prev_hf = os.environ.get("HF_HUB_OFFLINE")
+        prev_tr = os.environ.get("TRANSFORMERS_OFFLINE")
+        print(f"[annotator] Surya をロード中 (device={device}, dtype={dtype}, source={source})...")
+        try:
+            if local_mode:
+                os.environ["HF_HUB_OFFLINE"] = "1"
+                os.environ["TRANSFORMERS_OFFLINE"] = "1"
+                t_det = time.perf_counter()
+                det = DetectionPredictor(checkpoint=det_dir, device=device, dtype=dtype)
+                dt_det = time.perf_counter() - t_det
+                t_rec = time.perf_counter()
+                rec = RecognitionPredictor(checkpoint=rec_dir, device=device, dtype=dtype)
+                dt_rec = time.perf_counter() - t_rec
+            else:
+                t_det = time.perf_counter()
+                det = DetectionPredictor(device=device, dtype=dtype)
+                dt_det = time.perf_counter() - t_det
+                t_rec = time.perf_counter()
+                rec = RecognitionPredictor(device=device, dtype=dtype)
+                dt_rec = time.perf_counter() - t_rec
+            _surya_det = det
+            _surya_rec = rec
+        finally:
+            if local_mode:
+                if prev_hf is None:
+                    os.environ.pop("HF_HUB_OFFLINE", None)
+                else:
+                    os.environ["HF_HUB_OFFLINE"] = prev_hf
+                if prev_tr is None:
+                    os.environ.pop("TRANSFORMERS_OFFLINE", None)
+                else:
+                    os.environ["TRANSFORMERS_OFFLINE"] = prev_tr
+        print(f"[annotator] Surya ロード完了 (source={source}, det={dt_det:.2f}s, rec={dt_rec:.2f}s)")
     return _surya_det, _surya_rec
 
 
@@ -1315,9 +1373,11 @@ def preload(on_progress=None) -> None:
         (ocr_name,             ocr_fn,           f"3/4: {ocr_name} OCR モデル読込中..."),
     ]
     failed = []
+    timings: list[str] = []
     for name, fn, msg in steps:
         if msg:
             _report(msg)
+        t_step = time.perf_counter()
         if name == ocr_name and OCR_ENGINE == "trocr":
             try:
                 _get_ocr_reader()
@@ -1325,11 +1385,14 @@ def preload(on_progress=None) -> None:
                 print(f"[annotator] EasyOCR (TrOCR用検出器) のロード失敗: {e}")
         try:
             fn()
+            dt_step = time.perf_counter() - t_step
+            timings.append(f"{name}={dt_step:.2f}s")
         except Exception as e:
             print(f"[annotator] {name} のロード失敗: {e}")
             failed.append(name)
 
+    timing_summary = ", ".join(timings)
     if not failed:
-        print(f"[annotator] Phase 2 プリロード完了 (OCRエンジン: {OCR_ENGINE})")
+        print(f"[annotator] Phase 2 プリロード完了 (OCRエンジン: {OCR_ENGINE}; {timing_summary})")
     else:
-        print(f"[annotator] Phase 2 プリロード完了 (制限あり — 失敗: {', '.join(failed)})")
+        print(f"[annotator] Phase 2 プリロード完了 (制限あり — 失敗: {', '.join(failed)}; {timing_summary})")

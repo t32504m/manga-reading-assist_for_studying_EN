@@ -33,7 +33,7 @@
 | **吹き出し・テキスト検出 (YOLO ONNX)** | **`setup.bat` 自動取得 & 変換** | Hugging Face から取得して `yolo_bubble.onnx` / `yolo_text.onnx` を生成 |
 | **翻訳エンジン (PLaMo 3 0.8B + `llama-server`)** | **`setup.bat` 自動取得** | `ggml-org/llama.cpp` 公式ビルド + `pfnet/plamo-3-translate-0.8b-GGUF`（`--skip-plamo` で省略可） |
 | **統合オフライン辞書 (`dict.sqlite`)** | **`setup.bat` 自動取得・構築** | Wiktionary / JMdict / CEFR-J / NGSL 等から初回構築（`--skip-dict` で省略可） |
-| **文字認識 (Surya OCR 0.10.0)** | **初回起動時に自動取得** | 初回バックエンド起動時に Hugging Face から自動ダウンロード |
+| **文字認識 (Surya OCR 0.10.0)** | **`setup.bat` 自動取得** | `server/models/surya_det3` / `surya_rec2` へローカル保存（以降は Hugging Face 非アクセスで直接ロード） |
 | **質問・VLM 用 LLM (Ollama / 外部 API)** | **任意・個別インストール (または API キー設定)** | ローカル LLM を使う場合のみユーザー側で [Ollama](https://ollama.com/)（`winget install Ollama.Ollama` 等）を導入。OpenAI / Gemini API 等だけ使う場合は不要 |
 
 > 詳細な各サードパーティのライセンス条項は [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) をご覧ください。

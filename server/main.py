@@ -234,9 +234,11 @@ def _background_loader() -> None:
         )
         _detect_ready_event.set()
 
-        # Alt+Q 直後の初回 /analyze (YOLO 推論) と Surya 1.5GB ロードが GPU 上で競合しないよう短時間譲る
-        _first_analyze_seen.wait(timeout=0.8)
-        _analyze_idle.wait(timeout=15.0)
+        # YOLO が GPU 実行時のみ、Alt+Q 直後の初回 /analyze (GPU) と Surya ロードの競合を回避する
+        # (既定の CPU ONNX 時は即座に OCR ロードへ進む)
+        if detector.get_backend() != "onnx":
+            _first_analyze_seen.wait(timeout=0.8)
+            _analyze_idle.wait(timeout=15.0)
 
         annotator.preload(on_progress=lambda s: _set_startup(stage=s))
         st = translator.get_status()
