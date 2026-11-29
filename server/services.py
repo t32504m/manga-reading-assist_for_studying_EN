@@ -40,6 +40,14 @@ def clean_ocr_text(text: str) -> str:
     cleaned = re.sub(r"(\w)-\s+(\w)", r"\1\2", cleaned)
     cleaned = re.sub(r"^\s*[/\\|]+\s+", "", cleaned)
     cleaned = re.sub(r"\s+[/\\|]+\s*$", "", cleaned)
+    if "(" not in cleaned:
+        cleaned = re.sub(r"(?<!\S)\)+(?!\S)", "", cleaned)
+    if ")" not in cleaned:
+        cleaned = re.sub(r"(?<!\S)\(+(?!\S)", "", cleaned)
+    if "[" not in cleaned:
+        cleaned = re.sub(r"(?<!\S)\]+(?!\S)", "", cleaned)
+    if "]" not in cleaned:
+        cleaned = re.sub(r"(?<!\S)\[+(?!\S)", "", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     if not any("a" <= c.lower() <= "z" for c in cleaned):
         return ""

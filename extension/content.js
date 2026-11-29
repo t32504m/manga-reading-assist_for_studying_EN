@@ -167,6 +167,33 @@
     return `<button type="button" data-mra-known="${escapeHtml(lemma)}" title="知っている単語として今後メイン欄から非表示" style="display:inline-flex;align-items:center;justify-content:center;padding:1px 5px;border:1px solid #3a4254;border-radius:4px;background:#161b24;color:#7e8a9c;font-size:10px;line-height:1.2;cursor:pointer;vertical-align:middle">✓</button>`;
   }
 
+  const POS_SHORT_META = {
+    NOUN:   { short: "名", full: "名詞",   color: "#9cc0ff", bg: "#1c2a42", border: "#30486e" },
+    PROPN:  { short: "固", full: "固有名詞", color: "#9cc0ff", bg: "#1c2a42", border: "#30486e" },
+    VERB:   { short: "動", full: "動詞",   color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+    AUX:    { short: "助", full: "助動詞", color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+    ADJ:    { short: "形", full: "形容詞", color: "#8fd4a4", bg: "#1c3125", border: "#2f5740" },
+    ADV:    { short: "副", full: "副詞",   color: "#c9a6ff", bg: "#2b203d", border: "#503b73" },
+    ADP:    { short: "前", full: "前置詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PREP:   { short: "前", full: "前置詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    CONJ:   { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    CCONJ:  { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    SCONJ:  { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PRON:   { short: "代", full: "代名詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    DET:    { short: "限", full: "限定詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    INTJ:   { short: "感", full: "間投詞", color: "#f0a6b8", bg: "#38212a", border: "#663a4b" },
+    NUM:    { short: "数", full: "数詞",   color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PART:   { short: "小", full: "小詞",   color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PHRASE: { short: "句", full: "熟語・句", color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+  };
+
+  function renderPosBadge(pos) {
+    const key = String(pos ?? "").trim().toUpperCase();
+    const meta = POS_SHORT_META[key];
+    if (!meta) return "";
+    return `<span title="${escapeHtml(meta.full)} (${escapeHtml(key)})" style="display:inline-block;font-size:10px;font-weight:700;line-height:1.25;padding:0 4px;border-radius:3px;margin-right:4px;vertical-align:middle;color:${meta.color};background:${meta.bg};border:1px solid ${meta.border}">[${meta.short}]</span>`;
+  }
+
   function renderDictBtn(word) {
     return `<button type="button" data-mra-open-dict="${escapeHtml(word)}" title="辞書・派生語ツリーで開く" aria-label="辞書・派生語ツリーで開く" style="display:inline-flex;align-items:center;justify-content:center;padding:1px 5px;border:1px solid #3a4254;border-radius:4px;background:#161b24;color:#9cc0ff;font-size:10px;line-height:1.2;cursor:pointer;vertical-align:middle">🌳</button>`;
   }
@@ -1239,7 +1266,7 @@
         return `
         <tr data-mra-word-row="${escapeHtml(lemma)}">
           <td style="padding:2px 6px 2px 0;color:#e8eaed;white-space:nowrap">${escapeHtml(w.word)} ${renderSpeakBtn(w.word, `${w.word} を読み上げ`)}</td>
-          <td style="padding:2px 6px 2px 0;color:#9aa3b2;font-size:11px;white-space:nowrap">${escapeHtml(w.level)}</td>
+          <td style="padding:2px 6px 2px 0;color:#9aa3b2;font-size:11px;white-space:nowrap">${renderPosBadge(w.pos)}${escapeHtml(w.level)}</td>
           <td style="padding:2px 4px 2px 0;color:#c0c8d8">${escapeHtml(w.ja)}${collocBadge}</td>
           <td style="padding:2px 0;white-space:nowrap;text-align:right">${renderDictBtn(lemma)} ${renderSaveBtn("word", lemma, w.ja, w.level, data.text || "")} ${renderKnownBtn(lemma)}</td>
         </tr>`;
@@ -1700,7 +1727,7 @@
     const dictBtn = headword ? ` ${renderDictBtn(headword)}` : "";
     const save = headword ? ` ${renderSaveBtn("word", headword, data.ja || "", data.level || "", lastRenderedData?.text || "")}` : "";
     const lv = data.level ? ` <span style="color:#9aa3b2;font-size:10px">[${escapeHtml(data.level)}]</span>` : "";
-    const pos = data.pos ? ` <span style="color:#7f8ea3;font-size:10px">${escapeHtml(data.pos)}</span>` : "";
+    const pos = data.pos ? ` ${renderPosBadge(data.pos) || `<span style="color:#7f8ea3;font-size:10px">${escapeHtml(data.pos)}</span>`}` : "";
     const ja = data.ja
       ? `<div style="color:#e8eaed;margin-top:2px">${escapeHtml(data.ja)}</div>`
       : `<div style="color:#6b7584;margin-top:2px">辞書に該当がありません</div>`;

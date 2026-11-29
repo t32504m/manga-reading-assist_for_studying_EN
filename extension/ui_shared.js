@@ -96,6 +96,33 @@
     return out;
   }
 
+  const POS_SHORT_META = {
+    NOUN:   { short: "名", full: "名詞",   color: "#9cc0ff", bg: "#1c2a42", border: "#30486e" },
+    PROPN:  { short: "固", full: "固有名詞", color: "#9cc0ff", bg: "#1c2a42", border: "#30486e" },
+    VERB:   { short: "動", full: "動詞",   color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+    AUX:    { short: "助", full: "助動詞", color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+    ADJ:    { short: "形", full: "形容詞", color: "#8fd4a4", bg: "#1c3125", border: "#2f5740" },
+    ADV:    { short: "副", full: "副詞",   color: "#c9a6ff", bg: "#2b203d", border: "#503b73" },
+    ADP:    { short: "前", full: "前置詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PREP:   { short: "前", full: "前置詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    CONJ:   { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    CCONJ:  { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    SCONJ:  { short: "接", full: "接続詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PRON:   { short: "代", full: "代名詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    DET:    { short: "限", full: "限定詞", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    INTJ:   { short: "感", full: "間投詞", color: "#f0a6b8", bg: "#38212a", border: "#663a4b" },
+    NUM:    { short: "数", full: "数詞",   color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PART:   { short: "小", full: "小詞",   color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
+    PHRASE: { short: "句", full: "熟語・句", color: "#f5c57a", bg: "#332818", border: "#5e4925" },
+  };
+
+  function renderPosBadgeHtml(pos) {
+    const key = String(pos ?? "").trim().toUpperCase();
+    const meta = POS_SHORT_META[key];
+    if (!meta) return "";
+    return `<span title="${escapeHtml(meta.full)} (${escapeHtml(key)})" style="display:inline-block;font-size:10px;font-weight:700;line-height:1.25;padding:0 4px;border-radius:3px;margin-right:4px;vertical-align:middle;color:${meta.color};background:${meta.bg};border:1px solid ${meta.border}">[${meta.short}]</span>`;
+  }
+
   const PATTERN_META = {
     SV:   { name: "第1文型", color: "#b6c2d4", bg: "#252d3b", border: "#3d4a5e" },
     SVC:  { name: "第2文型", color: "#8fd4a4", bg: "#1f3328", border: "#315b43" },
@@ -176,6 +203,8 @@
     renderLevelOptionsHtml,
     renderClickableWordsHtml,
     renderPatternBadgeHtml,
+    POS_SHORT_META,
+    renderPosBadgeHtml,
     renderChunksInnerHtml,
     renderGrammarItemsHtml,
     buildAskPromptText,

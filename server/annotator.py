@@ -208,6 +208,27 @@ _TESSERACT_DEFAULT = (
     shutil.which("tesseract")
     or (r"C:\Program Files\Tesseract-OCR\tesseract.exe" if os.name == "nt" else "tesseract")
 )
+_tesseract_usable: bool | None = None
+
+
+def _is_tesseract_usable() -> bool:
+    """pytesseract + tesseract バイナリが使用可能かをキャッシュ付きで判定する。"""
+    global _tesseract_usable
+    if _tesseract_usable is not None:
+        return _tesseract_usable
+    try:
+        import pytesseract
+
+        cmd = os.environ.get("TESSERACT_CMD", _TESSERACT_DEFAULT)
+        if not (os.path.isfile(cmd) or shutil.which(cmd)):
+            _tesseract_usable = False
+            return False
+        pytesseract.pytesseract.tesseract_cmd = cmd
+        pytesseract.get_tesseract_version()
+        _tesseract_usable = True
+    except Exception:
+        _tesseract_usable = False
+    return _tesseract_usable
 
 
 def _check_tesseract():
@@ -506,6 +527,76 @@ def _normalize_dark_outlined(rgb: Image.Image, gray_img: Image.Image) -> tuple[I
     return Image.fromarray(out).convert("RGB"), True
 
 
+def _erase_light_border_lines(rgb: Image.Image) -> Image.Image:
+    """
+    白背景吹き出しの外周マージン（左右 14% / 上下 10%）に接する長い枠線や
+    雲吹き出しの波線（外端 10%Strip 内の狭幅アーチ）だけを白消しし、文字領域を守る。
+    """
+    import numpy as np
+    from PIL import Image
+
+    gray = np.array(rgb.convert("L"))
+    H, W = gray.shape
+    if H < 32 or W < 32:
+        return rgb
+
+    dark = gray < 155
+    visited = np.zeros((H, W), dtype=bool)
+    out = np.array(rgb).copy()
+    erased_any = False
+
+    seeds: list[tuple[int, int]] = []
+    for y in range(H):
+        for x in (0, 1, W - 2, W - 1):
+            if dark[y, x]:
+                seeds.append((y, x))
+    for x in range(W):
+        for y in (0, 1, H - 2, H - 1):
+            if dark[y, x]:
+                seeds.append((y, x))
+
+    lr_margin = max(6, int(W * 0.14))
+    tb_margin = max(5, int(H * 0.10))
+    arc_margin = max(5, int(W * 0.10))
+    arc_max_w = max(8, int(W * 0.08))
+
+    for sy, sx in seeds:
+        if visited[sy, sx]:
+            continue
+        q: deque[tuple[int, int]] = deque([(sy, sx)])
+        visited[sy, sx] = True
+        comp: list[tuple[int, int]] = []
+        min_x = max_x = sx
+        min_y = max_y = sy
+        while q:
+            cy, cx = q.popleft()
+            comp.append((cy, cx))
+            if cx < min_x: min_x = cx
+            if cx > max_x: max_x = cx
+            if cy < min_y: min_y = cy
+            if cy > max_y: max_y = cy
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < H and 0 <= nx < W and not visited[ny, nx] and dark[ny, nx]:
+                    visited[ny, nx] = True
+                    q.append((ny, nx))
+
+        ch = max_y - min_y + 1
+        cw = max_x - min_x + 1
+        is_wall = (
+            (max_x < lr_margin and ch >= H * 0.30)
+            or (min_x >= W - lr_margin and ch >= H * 0.30)
+            or (max_y < tb_margin and cw >= W * 0.30)
+            or (min_y >= H - tb_margin and cw >= W * 0.30)
+        )
+        is_edge_arc = (max_x < arc_margin or min_x >= W - arc_margin) and cw <= arc_max_w and ch >= 6
+        if is_wall or is_edge_arc:
+            for cy, cx in comp:
+                out[max(0, cy - 2):min(H, cy + 3), max(0, cx - 2):min(W, cx + 3)] = 255
+            erased_any = True
+
+    return Image.fromarray(out) if erased_any else rgb
+
+
 def _prepare_surya_image(img: Image.Image) -> tuple[Image.Image, int]:
     """
     Surya OCR 用に小画像を拡大し、必要なら暗背景袋文字を白背景化し、周囲余白を付与する。
@@ -545,15 +636,44 @@ def _prepare_surya_image(img: Image.Image) -> tuple[Image.Image, int]:
         if cleaned:
             med_lum = 255
 
+    if med_lum >= 128:
+        rgb = _erase_light_border_lines(rgb)
+
     fill = (255, 255, 255) if med_lum >= 128 else (0, 0, 0)
     pad = 16
     padded = ImageOps.expand(rgb, border=pad, fill=fill)
     return padded, pad
 
 
+def _is_surya_hallucination_text(text: str, bw: float, bh: float) -> bool:
+    """
+    Surya デコーダが縦長枠線ノイズ等で自己回帰ループや物理的に不可能な長文を幻覚生成したかを判定する。
+    """
+    compact = re.sub(r"\s+", "", text or "")
+    if not compact:
+        return True
+    if bh > 0 and bw > 0:
+        if len(compact) >= 5 and (bw / bh) < 0.85:
+            return True
+        if len(compact) >= 14 and len(compact) > max(14.0, (bw / max(8.0, bh)) * 5.0):
+            return True
+
+    words = [w.lower() for w in re.findall(r"[A-Za-z']+", text or "")]
+    if len(words) >= 8:
+        bigram_counts: dict[tuple[str, str], int] = {}
+        for i in range(len(words) - 1):
+            bg = (words[i], words[i + 1])
+            bigram_counts[bg] = bigram_counts.get(bg, 0) + 1
+            if bigram_counts[bg] >= 3:
+                return True
+    if len(words) >= 12 and (len(set(words)) / len(words)) < 0.40:
+        return True
+    return False
+
+
 def _filter_surya_lines(text_lines, img_w: int, img_h: int, pad: int) -> list[str]:
     """
-    Surya の行認識結果から、吹き出し枠線・隅のゴミに由来する低信頼・短小・非ラテン誤認識を除外する。
+    Surya の行認識結果から、吹き出し枠線・隅のゴミに由来する低信頼・短小・非ラテン・幻覚ループを除外する。
     1単語・1文字だけの正常な吹き出し ("?", "NO!", "I...") は無傷で残す。
     """
     candidates: list[dict] = []
@@ -570,14 +690,17 @@ def _filter_surya_lines(text_lines, img_w: int, img_h: int, pad: int) -> list[st
             continue
         bbox = list(getattr(ln, "bbox", None) or [0.0, 0.0, 0.0, 0.0])
         bx1, by1, bx2, by2 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+        bw, bh = max(0.0, bx2 - bx1), max(0.0, by2 - by1)
+        if _is_surya_hallucination_text(text, bw, bh):
+            continue
         conf = float(getattr(ln, "confidence", 1.0) or 0.0)
         candidates.append({
             "text": text,
             "compact": compact,
             "conf": conf,
             "bbox": (bx1, by1, bx2, by2),
-            "bw": max(0.0, bx2 - bx1),
-            "bh": max(0.0, by2 - by1),
+            "bw": bw,
+            "bh": bh,
         })
 
     if not candidates:
@@ -614,6 +737,16 @@ def _filter_surya_lines(text_lines, img_w: int, img_h: int, pad: int) -> list[st
             if a is not c and min(bh, a["bh"]) > 0
         )
 
+        if touches_edge and bh > 0 and (bw / bh) < 0.90 and len(compact) >= 2 and conf < 0.85:
+            continue
+
+        if is_all_caps:
+            ln_alphas = [ch for ch in compact if ch.isascii() and ch.isalpha()]
+            if len(ln_alphas) >= 2:
+                lower_ratio = sum(ch.islower() for ch in ln_alphas) / len(ln_alphas)
+                if lower_ratio >= 0.70 and (conf < 0.72 or (touches_edge and conf < 0.85)):
+                    continue
+
         if len(compact) == 1 and compact not in ("?", "!"):
             if conf < 0.78:
                 continue
@@ -630,27 +763,290 @@ def _filter_surya_lines(text_lines, img_w: int, img_h: int, pad: int) -> list[st
         elif touches_edge and conf < 0.50 and (bh < med_h * 0.55 or bh > med_h * 1.70 or bw < med_h * 0.80):
             continue
 
-        kept.append(c["text"])
+        out_text = c["text"]
+        if bx2 >= img_w - pad - edge_tol and re.search(r"\s+\|\s*$", out_text):
+            out_text = re.sub(r"\s+\|\s*$", "", out_text).strip()
+        if out_text:
+            kept.append(out_text)
 
     return kept
 
 
+def _int_surya_polygon(poly) -> list[list[int]]:
+    """Surya の polygon 座標を slice_and_pad_poly 用の整数リストへ変換する。"""
+    return [[int(round(p[0])), int(round(p[1]))] for p in poly]
+
+
+def _is_dark_border_gray(gray) -> bool:
+    """外周 1px の輝度中央値から背景が暗色かどうかを判定する。"""
+    import numpy as np
+
+    border_med = float(np.median(np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])))
+    return border_med < 128
+
+
+def _dedup_contained_surya_polygons(polys: list[list[list[int]]]) -> list[list[list[int]]]:
+    """他ポリゴンに面積比 70% 以上内包される重複小ポリゴンを除外する。"""
+    if len(polys) <= 1:
+        return polys
+
+    def _bbox(poly: list[list[int]]) -> tuple[int, int, int, int]:
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    boxes = [_bbox(p) for p in polys]
+    areas = [max(1, (b[2] - b[0]) * (b[3] - b[1])) for b in boxes]
+    keep = [True] * len(polys)
+    for i in range(len(polys)):
+        if not keep[i]:
+            continue
+        for j in range(len(polys)):
+            if i == j or not keep[j] or areas[i] > areas[j]:
+                continue
+            if areas[i] == areas[j] and i < j:
+                continue
+            ix1 = max(boxes[i][0], boxes[j][0])
+            iy1 = max(boxes[i][1], boxes[j][1])
+            ix2 = min(boxes[i][2], boxes[j][2])
+            iy2 = min(boxes[i][3], boxes[j][3])
+            inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+            if inter / areas[i] >= 0.70:
+                keep[i] = False
+                break
+    return [p for p, k in zip(polys, keep) if k]
+
+
+def _split_merged_surya_polygons(prep_img: Image.Image, det_boxes) -> list[list[list[int]]]:
+    """
+    Surya の行検出が近接した複数行を 1 つの縦長ボックスに結合した場合のみ、
+    水平インク投影の明確な空白谷で行単位のポリゴンへ分割し、各分割行の左右余白を詰める。
+    単一行ボックスは元の polygon をそのまま無変更で保持する。
+    """
+    if not det_boxes:
+        return []
+
+    import numpy as np
+
+    gray = np.array(prep_img.convert("L"))
+    H, W = gray.shape
+    is_dark_bg = _is_dark_border_gray(gray)
+
+    heights = [float(b.bbox[3] - b.bbox[1]) for b in det_boxes if (b.bbox[3] - b.bbox[1]) > 8]
+    if not heights:
+        return [_int_surya_polygon(b.polygon) for b in det_boxes]
+    sorted_h = sorted(heights)
+    ref_h = float(sorted_h[len(sorted_h) // 4])
+    ref_h = max(12.0, ref_h)
+
+    out_polys: list[list[list[int]]] = []
+    for b in det_boxes:
+        x1, y1, x2, y2 = [float(v) for v in b.bbox]
+        bh = y2 - y1
+        bw = x2 - x1
+        is_tall_rel = bh >= ref_h * 1.50
+        is_tall_abs = (bh >= 48.0 and bw >= 24.0)
+        if not (is_tall_rel or is_tall_abs) or bw < 10:
+            out_polys.append(_int_surya_polygon(b.polygon))
+            continue
+
+        ix1, iy1 = max(0, int(round(x1))), max(0, int(round(y1)))
+        ix2, iy2 = min(W, int(round(x2))), min(H, int(round(y2)))
+        roi = gray[iy1:iy2, ix1:ix2]
+        if roi.size == 0 or roi.shape[0] < 24 or ix2 <= ix1:
+            out_polys.append(_int_surya_polygon(b.polygon))
+            continue
+
+        fg = (roi > 150) if is_dark_bg else (roi < 150)
+        trim = min(10, max(0, (fg.shape[1] - 16) // 8))
+        inner = fg[:, trim:-trim] if trim > 0 else fg
+        row_ink = inner.mean(axis=1)
+        peak = float(row_ink.max()) if row_ink.size else 0.0
+        if peak <= 0.03:
+            out_polys.append(_int_surya_polygon(b.polygon))
+            continue
+
+        min_band_h = max(10.0, min(ref_h * 0.42, 18.0))
+
+        def _extract_bands(thr: float) -> list[tuple[int, int]]:
+            is_text = row_ink > thr
+            bands: list[tuple[int, int]] = []
+            in_band = False
+            start = 0
+            for r, flag in enumerate(is_text):
+                if flag and not in_band:
+                    start = r
+                    in_band = True
+                elif not flag and in_band:
+                    bands.append((start, r))
+                    in_band = False
+            if in_band:
+                bands.append((start, len(is_text)))
+            merged: list[tuple[int, int]] = []
+            for s, e in bands:
+                if merged and (s - merged[-1][1]) <= 2:
+                    merged[-1] = (merged[-1][0], e)
+                else:
+                    merged.append((s, e))
+            return [(s, e) for s, e in merged if (e - s) >= min_band_h]
+
+        thr_primary = min(0.025 if not is_tall_rel else 0.04, peak * (0.10 if not is_tall_rel else 0.16))
+        real_bands = _extract_bands(thr_primary)
+        if len(real_bands) < 2 and ((is_tall_rel and bh >= ref_h * 1.65) or bh >= 90.0):
+            real_bands = _extract_bands(min(0.085, peak * 0.26))
+
+        if len(real_bands) >= 2 and not is_tall_rel:
+            bhs = [e - s for s, e in real_bands]
+            if max(bhs) / max(1, min(bhs)) > 2.3:
+                real_bands = []
+
+        if len(real_bands) >= 2:
+            for idx, (s, e) in enumerate(real_bands):
+                prev_e = real_bands[idx - 1][1] if idx > 0 else 0
+                next_s = real_bands[idx + 1][0] if idx + 1 < len(real_bands) else (iy2 - iy1)
+                top_pad = min(4, max(1, (s - prev_e) // 2)) if idx > 0 else 4
+                bot_pad = min(4, max(1, (next_s - e) // 2)) if idx + 1 < len(real_bands) else 4
+                ny1 = max(0, iy1 + s - top_pad)
+                ny2 = min(H, iy1 + e + bot_pad)
+                xs = np.where(fg[s:e, :].any(axis=0))[0]
+                if xs.size >= 2:
+                    nx1 = max(ix1, ix1 + int(xs[0]) - 6)
+                    nx2 = min(ix2, ix1 + int(xs[-1]) + 7)
+                else:
+                    nx1, nx2 = ix1, ix2
+                out_polys.append([[nx1, ny1], [nx2, ny1], [nx2, ny2], [nx1, ny2]])
+        else:
+            out_polys.append(_int_surya_polygon(b.polygon))
+
+    return _dedup_contained_surya_polygons(out_polys)
+
+
+def _rescue_low_conf_surya_lines(prep_img: Image.Image, text_lines) -> list:
+    """
+    Surya が低信頼・空文字・ALL-CAPS 内の小文字誤認を出した行だけを、
+    Tesseract 単一行 OCR (--psm 7 / --psm 8) + 辞書/頻度スコアで局所救済する。
+    """
+    if not text_lines or not _is_tesseract_usable():
+        return text_lines
+
+    import numpy as np
+    import pytesseract
+    from PIL import ImageOps
+    from dictionary import get_dict, _en_freq
+
+    db = get_dict()
+    anchors = [ln for ln in text_lines if float(getattr(ln, "confidence", 0.0) or 0.0) >= 0.85]
+    alpha = [ch for ln in anchors for ch in (getattr(ln, "text", "") or "") if ch.isascii() and ch.isalpha()]
+    is_all_caps = len(alpha) >= 6 and (sum(ch.isupper() for ch in alpha) / len(alpha)) >= 0.88
+
+    gray = np.array(prep_img.convert("L"))
+    fill = (0, 0, 0) if _is_dark_border_gray(gray) else (255, 255, 255)
+    W, H = prep_img.size
+
+    def _word_quality(txt_val: str) -> tuple[int, float]:
+        toks = re.findall(r"[A-Za-z']+", txt_val)
+        if not toks:
+            return (0, 0.0)
+        known = sum(1 for t in toks if _is_known_dict_word(t.lower(), db) or _en_freq(t.lower()) >= 3.0)
+        avg_f = sum(_en_freq(t.lower()) for t in toks) / len(toks)
+        return (known, avg_f)
+
+    for ln in text_lines:
+        txt = (getattr(ln, "text", "") or "").strip()
+        compact = re.sub(r"\s+", "", txt)
+        if compact and len(compact) == 1:
+            continue
+
+        bbox = list(getattr(ln, "bbox", None) or [0.0, 0.0, 0.0, 0.0])
+        bw_ln = max(0.0, float(bbox[2]) - float(bbox[0]))
+        bh_ln = max(0.0, float(bbox[3]) - float(bbox[1]))
+        if txt and _is_surya_hallucination_text(txt, bw_ln, bh_ln):
+            continue
+
+        conf = float(getattr(ln, "confidence", 1.0) or 0.0)
+        has_lower = any("a" <= c <= "z" for c in txt)
+        toks = re.findall(r"[A-Za-z']+", txt)
+        unknown_tok = any(
+            len(t) >= 3 and not _is_known_dict_word(t.lower(), db) and _en_freq(t.lower()) < 2.5
+            for t in toks
+        )
+        suspicious = (not txt) or (is_all_caps and has_lower) or (conf < 0.86 and unknown_tok)
+        if not suspicious:
+            continue
+
+        cx1 = max(0, int(round(bbox[0])) - 6)
+        cy1 = max(0, int(round(bbox[1])) - 6)
+        cx2 = min(W, int(round(bbox[2])) + 6)
+        cy2 = min(H, int(round(bbox[3])) + 6)
+        if cx2 - cx1 < 12 or cy2 - cy1 < 10:
+            continue
+
+        crop = ImageOps.expand(prep_img.crop((cx1, cy1, cx2, cy2)), border=12, fill=fill)
+        orig_alphas = [ch for ch in txt if ch.isascii() and ch.isalpha()]
+
+        cands: list[str] = []
+        for psm in ("7", "8"):
+            t = pytesseract.image_to_string(crop, config=f"--psm {psm} -l eng").strip()
+            t = re.sub(r"\s+", " ", t)
+            t_compact = re.sub(r"\s+", "", t)
+            t_alphas = [ch for ch in t if ch.isascii() and ch.isalpha()]
+            if len(t_compact) < 2 or not t_alphas:
+                continue
+            if orig_alphas:
+                ratio = len(t_alphas) / len(orig_alphas)
+                if ratio < 0.4 or ratio > 2.2:
+                    continue
+            cands.append(t)
+
+        if not cands:
+            continue
+
+        orig_known, orig_f = _word_quality(txt)
+        orig_score = orig_known * 10.0 + orig_f + (2.0 if (is_all_caps and not has_lower and txt) else 0.0)
+
+        best_cand: str | None = None
+        best_ck = 0
+        best_score = -1.0
+        for c in cands:
+            ck, cf = _word_quality(c)
+            c_alphas = [ch for ch in c if ch.isascii() and ch.isalpha()]
+            c_ur = sum(ch.isupper() for ch in c_alphas) / max(1, len(c_alphas))
+            score = ck * 10.0 + cf + (2.0 if (is_all_caps and c_ur >= 0.85) else 0.0)
+            if score > best_score:
+                best_score = score
+                best_cand = c
+                best_ck = ck
+
+        if best_cand and ((not txt and best_ck >= 1) or (best_score >= orig_score + 1.5)):
+            ln.text = best_cand.upper() if is_all_caps else best_cand
+            ln.confidence = max(conf, 0.85)
+
+    return text_lines
+
+
 def _ocr_surya(img: Image.Image) -> str:
-    """Surya OCR: 検出+認識を一体で実行する。"""
+    """Surya OCR: 検出+行分割補正+認識+低信頼行の局所救済を一気通貫で実行する。"""
     import contextlib
     det_predictor, rec_predictor = _get_surya_predictors()
     prep_img, pad = _prepare_surya_image(img)
     # surya は tqdm の進捗バーを stderr に出す(ダウンロードと紛らわしい)。
     # 推論中だけ stderr を抑制する。例外は捕捉側に伝播するので実エラーは消えない。
     with open(os.devnull, "w") as devnull, contextlib.redirect_stderr(devnull):
+        det_results = det_predictor([prep_img])
+        if not det_results or not getattr(det_results[0], "bboxes", None):
+            return ""
+        polys = _split_merged_surya_polygons(prep_img, det_results[0].bboxes)
+        if not polys:
+            return ""
         results = rec_predictor(
             [prep_img],
             [["en"]],
-            det_predictor=det_predictor,
+            polygons=[polys],
         )
     if not results:
         return ""
-    lines = _filter_surya_lines(results[0].text_lines, prep_img.width, prep_img.height, pad)
+    rescued = _rescue_low_conf_surya_lines(prep_img, results[0].text_lines)
+    lines = _filter_surya_lines(rescued, prep_img.width, prep_img.height, pad)
     return " ".join(lines)
 
 
@@ -676,6 +1072,36 @@ _OCR_PRONOUN_IM_NO_APO_RE = re.compile(r"(?<![A-Za-z0-9])\|M\b")
 _OCR_PRONOUN_CONTR_L_RE = re.compile(r"(?<![A-Za-z0-9])l(['’](?:M|LL|VE|D))\b")
 _OCR_STANDALONE_PIPE_RE = re.compile(r"(?<![A-Za-z0-9])\|(?![A-Za-z0-9])")
 _OCR_SPLIT_H_RE = re.compile(r"\b[A-Za-z0-9|]*(?:I-I|\|-\|)[A-Za-z0-9|-]*\b")
+_OCR_SO_ADJS = (
+    "MUCH|MANY|FAR|LONG|THAT|WHAT|SORRY|GLAD|HAPPY|SAD|TIRED|SCARED|CUTE|COOL|WEIRD|STRANGE|"
+    "FUNNY|STUPID|CRAZY|GOOD|BAD|HARD|EASY|CLOSE|FAST|SLOW|LATE|EARLY|WRONG|RIGHT|TRUE|SURE|"
+    "NICE|KIND|MEAN|RUDE|AWESOME|AMAZING|GREAT|TERRIBLE|AWFUL|HORRIBLE|BORING|EXCITED|NERVOUS|"
+    "PROUD|LUCKY|UNLUCKY|BUSY|HUNGRY|THIRSTY|COLD|HOT|WARM|DARK|BRIGHT|LOUD|QUIET|HIGH|LOW|"
+    "DEEP|BIG|SMALL|LITTLE|FEW|OFTEN|SOON|WELL|BADLY|EASILY|QUICKLY|SLOWLY|REALLY"
+)
+_OCR_50_TO_SO_RES = (
+    re.compile(r"\b50(?=\s+OUT\s+OF\s+[A-Za-z])", re.IGNORECASE),
+    re.compile(rf"\b50(?=\s+(?:{_OCR_SO_ADJS})\b)", re.IGNORECASE),
+    re.compile(
+        r"(?:^|(?<=[.!?,;—–-]\s))50(?=\s+(?:I|I'M|I'LL|I'VE|I'D|YOU|YOU'RE|WE|WE'RE|HE|HE'S|SHE|SHE'S|IT|IT'S|THEY|THEY'RE|THAT|THAT'S|THIS|THERE|THERE'S|WHAT|WHY|HOW|WHO|WHEN|WHERE|DON'T|DO|DID|DOES|LET'S|NOW|THEN|JUST|IF|EVEN)\b)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(THINK|HOPE|GUESS|SUPPOSE|BELIEVE|IS\s+THAT)\s+50(?=\s*(?:[.!?,;]|$))", re.IGNORECASE),
+)
+_OCR_COPULA_GO_TO_SO_RE = re.compile(
+    rf"\b((?:I'M|YOU'RE|WE'RE|THEY'RE|HE'S|SHE'S|IT'S|THAT'S|THERE'S|IS|ARE|WAS|WERE|FEEL|FEELS|LOOK|LOOKS|SEEM|SEEMS|SOUND|SOUNDS)\s+)(GO)(?=\s+(?:OUT\s+OF\s+[A-Za-z]|(?:{_OCR_SO_ADJS})\b))",
+    re.IGNORECASE,
+)
+
+
+def _contextual_so_case(full_text: str, pos: int) -> str:
+    alphas = [c for c in full_text if c.isascii() and c.isalpha()]
+    if alphas and (sum(c.isupper() for c in alphas) / len(alphas)) >= 0.75:
+        return "SO"
+    prefix = full_text[:pos]
+    if not prefix.strip() or re.search(r"[.!?]\s*$", prefix):
+        return "So"
+    return "so"
 
 
 def _preserve_ocr_case(orig: str, fixed: str) -> str:
@@ -865,6 +1291,25 @@ def repair_ocr_text(text: str) -> tuple[str, list[dict[str, str]]]:
         return fixed
 
     out = re.sub(r"[A-Za-z0-9|+]+", _sub_word, step1)
+
+    for so_re in _OCR_50_TO_SO_RES:
+        def _sub_50(m: re.Match, src_ref: list[str]) -> str:
+            full_m = m.group(0)
+            prefix = full_m[:-2] if full_m.endswith("50") and len(full_m) > 2 else ""
+            fixed = _contextual_so_case(src_ref[0], m.start() + len(prefix))
+            repairs.append({"from": "50", "to": fixed})
+            return prefix + fixed
+        cur = [out]
+        out = so_re.sub(lambda m, r=cur: _sub_50(m, r), out)
+
+    def _sub_copula_go(m: re.Match) -> str:
+        orig_go = m.group(2)
+        fixed = _preserve_ocr_case(orig_go, "so")
+        repairs.append({"from": orig_go, "to": fixed})
+        return m.group(1) + fixed
+
+    out = _OCR_COPULA_GO_TO_SO_RE.sub(_sub_copula_go, out)
+
     return out, repairs
 
 

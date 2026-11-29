@@ -856,7 +856,7 @@
                 <span class="clickable-word" data-jump-word="${escapeHtml(lemma)}" data-from-sentence="1" style="color:var(--yellow)">${escapeHtml(w.word)}</span>
                 <button type="button" class="btn mini" data-speak="${escapeHtml(w.word)}" title="読み上げ" style="margin-left:4px">🔊</button>
               </td>
-              <td style="white-space:nowrap"><span class="cefr-badge cefr-${escapeHtml(w.level || "")}">${escapeHtml(w.level || "-")}</span></td>
+              <td style="white-space:nowrap">${UI.renderPosBadgeHtml(w.pos)}<span class="cefr-badge cefr-${escapeHtml(w.level || "")}">${escapeHtml(w.level || "-")}</span></td>
               <td style="color:#d3dbe7">${escapeHtml(w.ja || "")}${collocBadge}</td>
               <td style="white-space:nowrap;text-align:right">
                 <button type="button" class="btn mini" data-jump-word="${escapeHtml(lemma)}" data-from-sentence="1" title="${escapeHtml(lemma)} の辞書・派生語ツリーを開く">🌳 ツリー</button>

@@ -227,7 +227,7 @@
     }
     const d = st.data || {};
     const headword = String(d.lemma || d.word || st.word || "").trim();
-    const pos = d.pos ? `<span class="lookup-meta">${escapeHtml(d.pos)}</span>` : "";
+    const pos = d.pos ? (UI.renderPosBadgeHtml(d.pos) || `<span class="lookup-meta">${escapeHtml(d.pos)}</span>`) : "";
     const lv = d.level && d.level !== "unknown" ? `<span class="level-badge">${escapeHtml(d.level)}</span>` : "";
     const ja = String(d.ja || "").trim();
     const canApply =
@@ -361,7 +361,7 @@
           return `
             <tr>
               <td style="white-space:nowrap;font-weight:600;color:var(--text)">${escapeHtml(w.word)} <button type="button" class="speak-btn" data-speak="${escapeHtml(w.word)}" title="${escapeHtml(w.word)} を読み上げ">🔊</button></td>
-              <td style="white-space:nowrap;color:var(--text-muted);font-size:11px">${escapeHtml(w.level || "")}</td>
+              <td style="white-space:nowrap;color:var(--text-muted);font-size:11px">${UI.renderPosBadgeHtml(w.pos)}${escapeHtml(w.level || "")}</td>
               <td style="color:var(--text-sub)">${escapeHtml(w.ja || "")}${collocBadge}</td>
               <td style="white-space:nowrap;text-align:right">
                 <button type="button" class="card-btn" data-open-dict="${escapeHtml(lemma)}" title="${escapeHtml(lemma)} を辞書・派生語ツリーで開く">🌳</button>
