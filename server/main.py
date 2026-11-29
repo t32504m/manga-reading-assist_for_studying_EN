@@ -625,14 +625,16 @@ def ocr_vlm_endpoint(req: WordsRequest):
 @app.post("/lookup")
 def lookup_endpoint(req: LookupRequest):
     """UI逃げ道: OCRテキスト中の任意の1語を即座に辞書引きする(1ms級・LLM不使用)。"""
-    _wait_ready_event(_ocr_ready_event, "辞書/NLPモデル")
-    return services.dict_lookup_service(req.word, context=req.context, prefer_fast=False)
+    return services.dict_lookup_service(
+        req.word,
+        context=req.context,
+        prefer_fast=not _ocr_ready_event.is_set(),
+    )
 
 
 @app.post("/analyze_text")
 def analyze_text_endpoint(req: AnalyzeTextRequest):
     """連結した複数吹き出しやユーザー編集後のテキストを再OCRなしで即座に解析する(LLM不使用)。"""
-    _wait_ready_event(_ocr_ready_event, "NLP/辞書モデル")
     return services.analyze_text_service(
         req.text,
         min_level=req.min_level,

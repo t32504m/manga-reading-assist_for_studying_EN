@@ -782,7 +782,7 @@ def get_llm_readiness() -> dict[str, Any]:
         url = (cfg.get("ollama_url") or "http://127.0.0.1:11434").strip().rstrip("/")
         ask_pref = (cfg.get("ask_model") or "").strip()
         vlm_pref = (cfg.get("vlm_model") or "").strip()
-        models = _list_ollama_models(url, timeout=1.0)
+        models = _list_ollama_models(url, timeout=0.35)
         if models is not None:
             if len(models) > 0:
                 active = _resolve_ollama_model(models, ask_pref, prefs=_ASK_MODEL_PREFS)

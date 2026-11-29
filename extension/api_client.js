@@ -6,6 +6,28 @@
   const DEFAULT_BACKEND_URL = "http://127.0.0.1:8000";
   const NATIVE_HOST = "com.manga_assistant.launcher";
 
+  function formatErrorDetail(detail, fallback = "通信エラー") {
+    if (typeof detail === "string") return detail || fallback;
+    if (Array.isArray(detail)) {
+      const parts = detail
+        .map((it) => {
+          if (typeof it === "string") return it;
+          if (it && typeof it === "object") {
+            const loc = Array.isArray(it.loc) ? it.loc.join(".") : "";
+            const msg = it.msg || it.message || JSON.stringify(it);
+            return loc ? `${loc}: ${msg}` : msg;
+          }
+          return String(it ?? "");
+        })
+        .filter(Boolean);
+      return parts.join("; ") || fallback;
+    }
+    if (detail && typeof detail === "object") {
+      return detail.message || detail.msg || JSON.stringify(detail);
+    }
+    return fallback;
+  }
+
   function defaultEscapeHtml(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => (
       { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
@@ -226,7 +248,9 @@
     async function refreshStatus() {
       try {
         const cfg = await chrome.storage.sync.get({ backendUrl: DEFAULT_BACKEND_URL });
-        backendUrl = String(cfg.backendUrl || DEFAULT_BACKEND_URL).replace(/\/+$/, "");
+        backendUrl = String(cfg.backendUrl || DEFAULT_BACKEND_URL)
+          .replace(/\/+$/, "")
+          .replace(/^http:\/\/localhost\b/i, "http://127.0.0.1");
         const res = await fetch(`${backendUrl}/health`, { signal: AbortSignal.timeout(1200) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const health = await res.json();
@@ -288,13 +312,13 @@
         return jsonPost("/analyze_text", {
           text: payload.text || "",
           min_level: payload.min_level || "B1",
-          region_id: payload.region_id ?? null,
+          region_id: payload.region_id ?? 0,
           show_basic_grammar: payload.show_basic_grammar ?? null,
         });
       }
       if (kind === "translate") {
         return jsonPost("/translate", {
-          region_id: payload.region_id ?? null,
+          region_id: payload.region_id ?? 0,
           text: payload.text || "",
           context: payload.context || "",
           form: payload.form || "plain",
@@ -303,7 +327,7 @@
       }
       if (kind === "ask") {
         return jsonPost("/ask", {
-          region_id: payload.region_id ?? null,
+          region_id: payload.region_id ?? 0,
           request_id: payload.request_id || "",
           text: payload.text || "",
           question: payload.question || "",
@@ -328,6 +352,9 @@
           try {
             const res = await fetch(req.url, req.opt);
             const data = await res.json().catch(() => ({}));
+            if (!res.ok && data && typeof data === "object" && data.detail !== undefined && typeof data.detail !== "string") {
+              data.detail = formatErrorDetail(data.detail, `HTTP ${res.status}`);
+            }
             return { ok: res.ok, status: res.status, data };
           } catch (_) {
             // HTTP が落ちていた場合のみ Native Bridge へフォールバック

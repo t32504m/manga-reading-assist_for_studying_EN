@@ -11,10 +11,15 @@ from __future__ import annotations
 
 import difflib
 import re
+import threading
 from collections import deque
 from typing import Any
 
 from dictionary import CEFR_ORDER, DictionaryDB, _en_freq, get_dict
+
+_ENTRY_CACHE_LOCK = threading.Lock()
+_ENTRY_CACHE: dict[str, dict[str, Any]] = {}
+_ENTRY_CACHE_MAX = 256
 
 # 接頭辞ルール: (prefix, 日本語ラベル)
 _PREFIX_INFO: list[tuple[str, str]] = [
@@ -731,6 +736,13 @@ def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[
     if not db.available:
         return {"word": word, "found": False, "suggestions": [], "error": "辞書DB (dict.sqlite) が未構築です"}
 
+    use_cache = (db is get_dict())
+    if use_cache:
+        with _ENTRY_CACHE_LOCK:
+            cached = _ENTRY_CACHE.get(word)
+        if cached is not None:
+            return cached
+
     exists = db.word_exists_any(word)
     if not exists:
         suggestions = _suggest_for_missing_word(word, db, limit=8)
@@ -748,10 +760,16 @@ def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[
     pron = db.get_pronunciation(word)
     meanings_by_pos = db.lookup_by_pos(word, limit_per_pos=5)
     summary_ja, _ = db.lookup_summary(word, max_items=3)
+    if not summary_ja and meanings_by_pos:
+        for plist in meanings_by_pos.values():
+            first_ja = next((s.get("ja") for s in plist if s.get("ja")), "")
+            if first_ja:
+                summary_ja = first_ja
+                break
     family = build_word_family_tree(word, db)
     phrases = find_word_phrases(word, db, limit_each=12)
 
-    return {
+    entry = {
         "word": word,
         "found": True,
         "cefr": cefr if cefr != "unknown" else "unknown",
@@ -762,3 +780,9 @@ def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[
         "family": family,
         "phrases": phrases,
     }
+    if use_cache:
+        with _ENTRY_CACHE_LOCK:
+            if len(_ENTRY_CACHE) >= _ENTRY_CACHE_MAX:
+                _ENTRY_CACHE.pop(next(iter(_ENTRY_CACHE)))
+            _ENTRY_CACHE[word] = entry
+    return entry

@@ -12,7 +12,7 @@ class AnalyzeRequest(BaseModel):
 
 class WordsRequest(BaseModel):
     crop: str              # テキスト領域の切り抜き画像 (または rect 指定時はフルスクリーン画像)
-    region_id: int = 0
+    region_id: int | None = 0
     min_level: str = "B1"  # "ALL" | "A1" | "A2" | "B1" | "B2" | "C1" | "C2"
     rect: dict[str, float] | None = None  # ドラッグ選択用: 正規化座標 {x, y, w, h} (0.0..1.0)
     show_basic_grammar: bool | None = None
@@ -26,7 +26,7 @@ class LookupRequest(BaseModel):
 class AnalyzeTextRequest(BaseModel):
     text: str
     min_level: str = "B1"
-    region_id: int = 0
+    region_id: int | None = 0
     show_basic_grammar: bool | None = None
 
 
@@ -38,7 +38,7 @@ class TranslateRequest(BaseModel):
     form: str = "plain"          # "plain" (常体・漫画口語向き) | "polite" (敬体)
     target_lang: str = "ja"      # "ja" | "ja-easy" 等
     glossary: dict[str, str] | None = None
-    region_id: int = 0
+    region_id: int | None = 0
 
 
 # ---- オンデマンド質問・ニュアンス解説 (Ollama 汎用LLM) ----
@@ -49,7 +49,7 @@ class AskRequest(BaseModel):
     context: str = ""
     translation: str = ""
     history: list[dict[str, str]] = Field(default_factory=list)
-    region_id: int = 0
+    region_id: int | None = 0
     request_id: str | None = None
 
 

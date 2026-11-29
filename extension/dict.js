@@ -67,6 +67,13 @@
   let activeExTimer = null;
   let activeExSeq = 0;
 
+  // 高速再表示キャッシュ (セッション内)
+  const entryCache = new Map();
+  const ENTRY_CACHE_MAX = 64;
+  let cachedLlmStatus = null;
+  let cachedLlmStatusAt = 0;
+  const LLM_STATUS_CACHE_MS = 30000;
+
   const UI = window.MraUiShared;
   const { escapeHtml, escapeRegExp } = UI;
 
@@ -245,7 +252,12 @@
     }
   }
 
-  function renderTreeNodeHtml(node, isRoot = false) {
+  function countTreeDescendants(node) {
+    const ch = Array.isArray(node?.children) ? node.children : [];
+    return ch.reduce((acc, c) => acc + 1 + countTreeDescendants(c), 0);
+  }
+
+  function renderTreeNodeHtml(node, isRoot = false, depth = 0) {
     if (!node) return "";
     const posTag = node.pos ? `<span class="pos-badge" style="margin:0">${escapeHtml(POS_JA[node.pos] || node.pos)}</span>` : "";
     const cefrTag = node.cefr ? `<span class="cefr-badge cefr-${escapeHtml(node.cefr)}" style="padding:0 6px;font-size:10px">${escapeHtml(node.cefr)}</span>` : "";
@@ -253,22 +265,43 @@
     const gloss = node.ja || node.en || "";
     const rareTag = node.is_rare ? `<span class="rare-tag">稀</span>` : "";
     const cls = `tree-node${node.is_target ? " is-target" : ""}`;
+    const children = Array.isArray(node.children) ? node.children : [];
+    const descCount = children.length ? countTreeDescendants(node) : 0;
+    const toggleBtnHtml = children.length
+      ? `<button type="button" class="tree-toggle-btn" data-tree-toggle="1" data-tree-depth="${depth}" aria-expanded="true" title="子単語を折りたたむ / 展開">▾</button>`
+      : "";
+    const collapsedBadgeHtml = children.length
+      ? `<span class="tree-collapsed-badge">+${descCount}語</span>`
+      : "";
 
     const boxHtml = `
       <div class="${cls}" data-tree-word="${escapeHtml(node.word)}" title="クリックで「${escapeHtml(node.word)}」の辞書ページへ移動">
+        ${toggleBtnHtml}
         <span class="tree-rel">${escapeHtml(node.relation || (isRoot ? "中心語" : "関連語"))}</span>
         <span class="tree-word">${escapeHtml(node.word)}</span>
         <button type="button" class="btn mini" data-speak="${escapeHtml(node.word)}" title="${escapeHtml(node.word)} を読み上げ">🔊</button>
         ${posTag}${cefrTag}${ipaTag}
         ${gloss ? `<span class="tree-gloss">${escapeHtml(gloss)}</span>` : ""}
         ${rareTag}
+        ${collapsedBadgeHtml}
       </div>`;
 
-    const children = Array.isArray(node.children) ? node.children : [];
     const childHtml = children.length
-      ? `<ul class="tree-children">${children.map((ch) => `<li class="tree-branch">${renderTreeNodeHtml(ch, false)}</li>`).join("")}</ul>`
+      ? `<ul class="tree-children">${children.map((ch) => `<li class="tree-branch">${renderTreeNodeHtml(ch, false, depth + 1)}</li>`).join("")}</ul>`
       : "";
     return boxHtml + childHtml;
+  }
+
+  function renderTreeControlHtml(tree) {
+    const hasChildren = (tree?.children || []).length > 0;
+    const hint = `<span style="font-size:11px;color:var(--dim)">ノードをクリックするとその単語へ移動します</span>`;
+    if (!hasChildren) return hint;
+    return `
+      <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn mini" data-tree-fold-children="1" title="中心語の子単語以下を折りたたむ">▾ 子単語を畳む</button>
+        <button type="button" class="btn mini" data-tree-expand-all="1" title="ツリーをすべて展開">▸ すべて展開</button>
+        ${hint}
+      </span>`;
   }
 
   function collectFamilyWords(node, out = []) {
@@ -306,7 +339,7 @@
         <div class="phrase-item">
           <div class="phrase-left">
             <span class="pos-badge" style="margin:0">${escapeHtml(item.kindLabel)}</span>
-            <span class="phrase-text ${escapeHtml(item.kind)}">${escapeHtml(item.phrase)}</span>
+            <span class="phrase-text ${escapeHtml(item.kind)} clickable-word" data-jump-word="${escapeHtml(item.phrase)}" title="「${escapeHtml(item.phrase)}」を検索">${escapeHtml(item.phrase)}</span>
             <button type="button" class="btn mini" data-speak="${escapeHtml(item.phrase)}" title="読み上げ">🔊</button>
             ${item.ja ? `<span class="phrase-meaning">${escapeHtml(item.ja)}</span>` : ""}
             ${item.en ? `<span class="phrase-en">${escapeHtml(item.en)}</span>` : ""}
@@ -351,9 +384,9 @@
         ? `<div class="card">
             <div class="card-title">
               <span>🌳 近い語「${escapeHtml(data.suggested_tree.root)}」の派生語ファミリーツリー</span>
-              <span style="font-size:11px;color:var(--dim)">ノードをクリックで辞書表示</span>
+              ${renderTreeControlHtml(data.suggested_tree.tree)}
             </div>
-            <div class="tree-root-wrap">${renderTreeNodeHtml(data.suggested_tree.tree, true)}</div>
+            <div class="tree-root-wrap">${renderTreeNodeHtml(data.suggested_tree.tree, true, 0)}</div>
           </div>`
         : "";
 
@@ -470,7 +503,7 @@
       <div class="card">
         <div class="card-title">
           <span>🌳 派生語・関連語ファミリーツリー（中心: ${escapeHtml(family.root || data.word)} / ${family.node_count || 1} 語）</span>
-          <span style="font-size:11px;color:var(--dim)">ノードをクリックするとその単語へ移動します</span>
+          ${renderTreeControlHtml(family.tree)}
         </div>
         <div class="tree-root-wrap">${treeHtml}</div>
       </div>
@@ -523,21 +556,32 @@
     });
   }
 
-  async function refreshLlmStatus() {
+  function applyLlmStatusUi(data) {
     const badge = document.getElementById("llm_status_badge");
     const out = document.getElementById("examples_output");
+    if (badge) {
+      badge.textContent = data.display_label || (data.ready ? "利用可" : "未設定");
+      badge.style.color = data.ready ? "#8fd4a4" : "#f7dc6f";
+      badge.style.borderColor = data.ready ? "#2f6c49" : "#8f502b";
+    }
+    if (!data.ready && data.setup_guide && out && !activeExRequestId) {
+      out.innerHTML = renderLlmGuideHtml("", data.setup_guide);
+    }
+  }
+
+  async function refreshLlmStatus(force = false) {
+    if (!force && cachedLlmStatus && Date.now() - cachedLlmStatusAt < LLM_STATUS_CACHE_MS) {
+      applyLlmStatusUi(cachedLlmStatus);
+      return;
+    }
+    const badge = document.getElementById("llm_status_badge");
     try {
       const r = await apiCall("llm_status", {}, { timeoutMs: 3500 });
       if (!r.ok) return;
       const data = r.data || {};
-      if (badge) {
-        badge.textContent = data.display_label || (data.ready ? "利用可" : "未設定");
-        badge.style.color = data.ready ? "#8fd4a4" : "#f7dc6f";
-        badge.style.borderColor = data.ready ? "#2f6c49" : "#8f502b";
-      }
-      if (!data.ready && data.setup_guide && out && !activeExRequestId) {
-        out.innerHTML = renderLlmGuideHtml("", data.setup_guide);
-      }
+      cachedLlmStatus = data;
+      cachedLlmStatusAt = Date.now();
+      applyLlmStatusUi(data);
     } catch (_) {
       if (badge) badge.textContent = "状態未確認";
     }
@@ -967,6 +1011,20 @@
       return;
     }
 
+    const cacheKey = w.toLowerCase();
+    const cached = entryCache.get(cacheKey);
+    if (cached) {
+      if (!cached.found && w.split(/\s+/).filter(Boolean).length >= 2) {
+        await loadSentenceAnalysis(w, { minLevel, fallbackSuggestions: cached.suggestions || [] });
+        return;
+      }
+      renderEntry(cached);
+      if (cached.found) {
+        pushHistory(cached.word);
+      }
+      return;
+    }
+
     $content.innerHTML = `<div class="card empty-state">「${escapeHtml(w)}」を検索中...</div>`;
 
     try {
@@ -975,6 +1033,12 @@
         throw new Error(r.data?.detail || `HTTP ${r.status}`);
       }
       const data = r.data;
+      if (data && data.found) {
+        if (entryCache.size >= ENTRY_CACHE_MAX) {
+          entryCache.delete(entryCache.keys().next().value);
+        }
+        entryCache.set(cacheKey, data);
+      }
       if (!data.found && w.split(/\s+/).filter(Boolean).length >= 2) {
         await loadSentenceAnalysis(w, { minLevel, fallbackSuggestions: data.suggestions || [] });
         return;
@@ -1187,6 +1251,44 @@
         lastSentenceReturnText = currentSentenceState.text;
       }
       loadWord(jumpBtn.dataset.jumpWord, { fromSentence: fromSent || Boolean(lastSentenceReturnText) });
+      return;
+    }
+
+    const setBranchCollapsed = (btn, collapsed) => {
+      const container = btn.closest(".tree-branch, .tree-root-wrap");
+      if (!container) return;
+      container.classList.toggle("is-collapsed", collapsed);
+      btn.textContent = collapsed ? "▸" : "▾";
+      btn.setAttribute("aria-expanded", String(!collapsed));
+    };
+
+    const treeToggleBtn = e.target.closest("[data-tree-toggle]");
+    if (treeToggleBtn) {
+      e.stopPropagation();
+      const container = treeToggleBtn.closest(".tree-branch, .tree-root-wrap");
+      const nextCollapsed = !(container && container.classList.contains("is-collapsed"));
+      setBranchCollapsed(treeToggleBtn, nextCollapsed);
+      return;
+    }
+
+    const foldChildrenBtn = e.target.closest("[data-tree-fold-children]");
+    if (foldChildrenBtn) {
+      const card = foldChildrenBtn.closest(".card");
+      const btns = Array.from(card?.querySelectorAll("[data-tree-toggle]") || []);
+      const childBtns = btns.filter((b) => Number(b.dataset.treeDepth || 0) >= 1);
+      if (childBtns.length > 0) {
+        btns.filter((b) => Number(b.dataset.treeDepth || 0) === 0).forEach((b) => setBranchCollapsed(b, false));
+        childBtns.forEach((b) => setBranchCollapsed(b, true));
+      } else {
+        btns.forEach((b) => setBranchCollapsed(b, true));
+      }
+      return;
+    }
+
+    const expandAllBtn = e.target.closest("[data-tree-expand-all]");
+    if (expandAllBtn) {
+      const card = expandAllBtn.closest(".card");
+      card?.querySelectorAll("[data-tree-toggle]").forEach((b) => setBranchCollapsed(b, false));
       return;
     }
 

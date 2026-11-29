@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import statistics
+import threading
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -76,6 +77,7 @@ _trocr_model = None      # TrOCR
 _surya_det = None        # Surya 検出
 _surya_rec = None        # Surya 認識
 _nlp = None
+_nlp_lock = threading.Lock()
 _ejdict: dict[str, str] | None = None
 _phrasal_dict: dict[str, str] | None = None
 
@@ -169,10 +171,12 @@ def _check_tesseract():
 def _get_nlp():
     global _nlp
     if _nlp is None:
-        import spacy
-        print("[annotator] spaCy モデルをロード中...")
-        _nlp = spacy.load("en_core_web_sm", exclude=["ner"])
-        print("[annotator] spaCy ロード完了")
+        with _nlp_lock:
+            if _nlp is None:
+                import spacy
+                print("[annotator] spaCy モデルをロード中...")
+                _nlp = spacy.load("en_core_web_sm", exclude=["ner"])
+                print("[annotator] spaCy ロード完了")
     return _nlp
 
 
@@ -1289,14 +1293,6 @@ def preload(on_progress=None) -> None:
     }
     ocr_name, ocr_fn = _ocr_inits.get(OCR_ENGINE, ("EasyOCR", _get_ocr_reader))
 
-    _report(f"3/4: {ocr_name} OCR モデル読込中...")
-    # trocr はEasyOCR検出も使うため、両方をロード
-    if OCR_ENGINE == "trocr":
-        try:
-            _get_ocr_reader()
-        except Exception as e:
-            print(f"[annotator] EasyOCR (TrOCR用検出器) のロード失敗: {e}")
-
     def _warmup_dict():
         from dictionary import get_dict, _ja_freq
         db = get_dict()
@@ -1313,15 +1309,20 @@ def preload(on_progress=None) -> None:
         linguistic.preload_matchers(_get_nlp())
 
     steps = [
-        (ocr_name,        ocr_fn,         None),
-        ("spaCy",         _get_nlp,       "4/4: spaCy・辞書・句動詞マッチャー準備中..."),
-        ("統合辞書",       _warmup_dict,   None),
-        ("言語解析マッチャー", _warmup_matchers, None),
+        ("spaCy",              _get_nlp,         "3/4: spaCy・辞書・句動詞マッチャー準備中..."),
+        ("統合辞書",            _warmup_dict,     None),
+        ("言語解析マッチャー",   _warmup_matchers, None),
+        (ocr_name,             ocr_fn,           f"3/4: {ocr_name} OCR モデル読込中..."),
     ]
     failed = []
     for name, fn, msg in steps:
         if msg:
             _report(msg)
+        if name == ocr_name and OCR_ENGINE == "trocr":
+            try:
+                _get_ocr_reader()
+            except Exception as e:
+                print(f"[annotator] EasyOCR (TrOCR用検出器) のロード失敗: {e}")
         try:
             fn()
         except Exception as e:

@@ -140,6 +140,7 @@ class DictionaryDB:
         self._tables_cache: set[str] | None = None
         self._stats_cache: dict | None = None
         self._exists_cache: dict[str, bool] = {}
+        self._phrase_cand_cache: dict[tuple[str, int], dict[str, list[dict]]] = {}
 
     def _get_curated_overlay(self) -> dict[str, tuple[str, str, bool]]:
         """TSV ファイルから精選句動詞・イディオムの最新定義を読み込む (headword -> (pos, ja, is_phrasal_verb))。"""
@@ -473,24 +474,45 @@ class DictionaryDB:
         return " / ".join(glosses), primary_src
 
     def lookup_phrase(self, phrase: str) -> dict | None:
-        """句動詞・イディオムを検索。精選TSV→日本語訳SQLite→英語定義カタログの順で返す。"""
+        """句動詞・イディオムを検索。精選TSV→頻出表現RAM→日本語訳SQLite→英語定義カタログの順で返す。"""
         if not phrase:
             return None
         hw = " ".join(phrase.strip().lower().split())
         overlay = self._get_curated_overlay()
         if hw in overlay:
-            return {"phrase": hw, "ja": overlay[hw][1], "en": "", "source": "phrasal_curated"}
+            return {
+                "phrase": hw,
+                "pos": overlay[hw][0] or "PHRASE",
+                "ja": overlay[hw][1],
+                "en": "",
+                "source": "phrasal_curated",
+            }
         if not self.available:
             return None
+        common_hit = self.get_common_phrases_map().get(hw)
+        if common_hit and (common_hit.get("ja") or common_hit.get("pos")):
+            return {
+                "phrase": hw,
+                "pos": common_hit.get("pos") or "PHRASE",
+                "ja": common_hit.get("ja") or "",
+                "en": "",
+                "source": common_hit.get("source") or "common_phrases",
+            }
         ja, src = self.lookup_summary(hw, pos=None, max_items=2)
         if ja:
-            return {"phrase": hw, "ja": ja, "en": "", "source": src}
+            return {"phrase": hw, "pos": "PHRASE", "ja": ja, "en": "", "source": src}
         row = self._conn().execute(
             "SELECT pos, en_gloss, kind FROM phrase_catalog WHERE phrase = ? LIMIT 1",
             (hw,),
         ).fetchone()
         if row:
-            return {"phrase": hw, "ja": "", "en": row["en_gloss"], "source": "wiktionary_en"}
+            return {
+                "phrase": hw,
+                "pos": (row["pos"] or "PHRASE"),
+                "ja": "",
+                "en": row["en_gloss"] or "",
+                "source": "wiktionary_en",
+            }
         return None
 
     def lookup_phrasal_verb(self, phrase: str) -> dict | None:
@@ -804,6 +826,7 @@ class DictionaryDB:
             conn.execute("SELECT 1 FROM entries WHERE headword = ? LIMIT 1", (hw,)).fetchone()
             or (self._has_table("en_words") and conn.execute("SELECT 1 FROM en_words WHERE headword = ? LIMIT 1", (hw,)).fetchone())
             or conn.execute("SELECT 1 FROM cefr_levels WHERE headword = ? LIMIT 1", (hw,)).fetchone()
+            or (" " in hw and self.lookup_phrase(hw) is not None)
         )
         with self._meta_lock:
             if len(self._exists_cache) > 65536:
@@ -980,6 +1003,26 @@ class DictionaryDB:
                     if not entry["en"]:
                         entry["en"] = it["en"]
                         break
+
+        # 熟語・句動詞・コロケーション (スペース含む表現) は curated/phrase_catalog からも補完
+        if " " in hw:
+            ph = self.lookup_phrase(hw)
+            if ph and (ph.get("ja") or ph.get("en")):
+                ph_pos = (ph.get("pos") or "PHRASE").upper()
+                ph_ja = (ph.get("ja") or "").strip()
+                ph_en = (ph.get("en") or "").strip()
+                existing = seen_ja_per_pos.setdefault(ph_pos, set())
+                bucket = grouped.setdefault(ph_pos, [])
+                if ph_ja and ph_ja not in existing:
+                    existing.add(ph_ja)
+                    item = {"ja": ph_ja, "en": ph_en, "source": ph.get("source", "phrase"), "is_rare": False}
+                    if ph.get("source") in ("phrasal_curated", "common_phrases"):
+                        bucket.insert(0, item)
+                    else:
+                        bucket.append(item)
+                elif not ph_ja and ph_en and not bucket:
+                    bucket.append({"ja": "", "en": ph_en, "source": ph.get("source", "phrase"), "is_rare": False})
+
         return grouped
 
     def query_phrase_candidates(self, word: str, limit: int = 120) -> dict[str, list[dict]]:
@@ -988,6 +1031,13 @@ class DictionaryDB:
         res: dict[str, list[dict]] = {"curated": [], "catalog": [], "entries": []}
         if not w:
             return res
+
+        cache_key = (w, int(limit))
+        if self.available:
+            with self._meta_lock:
+                cached = self._phrase_cand_cache.get(cache_key)
+            if cached is not None:
+                return cached
 
         # 1) 精選フレーズは RAM キャッシュから即時走査 (SQLite LIKE スキャンを回避)
         for ph, (pos, ja, _) in self._get_curated_overlay().items():
@@ -1033,6 +1083,10 @@ class DictionaryDB:
                 "priority": r["mp"],
                 "sense_order": r["ms"],
             })
+        with self._meta_lock:
+            if len(self._phrase_cand_cache) >= 512:
+                self._phrase_cand_cache.pop(next(iter(self._phrase_cand_cache)))
+            self._phrase_cand_cache[cache_key] = res
         return res
 
     def stats(self) -> dict:
