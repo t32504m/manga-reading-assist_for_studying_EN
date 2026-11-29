@@ -51,6 +51,21 @@ _LEADING_PREP_OK = {
     "above", "below", "without", "within",
 }
 _ARTICLE_INSERT_PREPS = {"in", "on", "at", "by", "for", "from", "out", "under", "off"}
+_MULTI_CONJ_PREV = {
+    ("now", "that"), ("so", "that"), ("in", "that"), ("given", "that"),
+    ("provided", "that"), ("seeing", "that"), ("except", "that"),
+    ("even", "though"), ("even", "if"), ("as", "if"), ("as", "though"),
+}
+_TRANSITIVE_PREP_IDIOMS: dict[tuple[str, str], tuple[str, str]] = {
+    ("force", "on"): ("force on", "〜を…に押し付ける / 強いる"),
+    ("impose", "on"): ("impose on", "〜を…に課す / 押し付ける"),
+    ("inflict", "on"): ("inflict on", "〜を…に負わせる / 加える"),
+    ("blame", "on"): ("blame on", "〜を…のせいにする"),
+    ("pin", "on"): ("pin on", "〜（罪など）を…になすりつける"),
+    ("deprive", "of"): ("deprive of", "…から〜を奪う"),
+    ("rob", "of"): ("rob of", "…から〜を奪う"),
+    ("accuse", "of"): ("accuse of", "…を〜の罪で非難する"),
+}
 
 # 文字通りすぎる基本的な「動詞+前置詞」の誤爆抑止リスト (dep_ == prep / advmod 時のみ抑止)
 _LITERAL_VERB_PREP_BLOCKLIST = {
@@ -228,6 +243,61 @@ def preload_matchers(nlp) -> None:
     _get_colloc_db()
 
 
+def recover_mistagged_verbs(doc, db=None) -> dict[int, dict[str, Any]]:
+    """
+    長い前置詞句（特にハイフン複合語を含む "in my day-to-day forces ..." 等）の直後で
+    en_core_web_sm が三人称単数の他動詞を NOUN/NNS (dep_=pobj) に誤吸収したケースを
+    依存木＋辞書動詞義チェックで高精度に復元する。
+    """
+    if len(doc) < 4:
+        return {}
+    if db is None:
+        from dictionary import get_dict
+        db = get_dict()
+
+    recovered: dict[int, dict[str, Any]] = {}
+    for t in doc:
+        if t.pos_ != "NOUN" or t.tag_ != "NNS" or t.dep_ != "pobj":
+            continue
+        prep = t.head
+        if prep.pos_ != "ADP" or prep.i >= t.i:
+            continue
+        subj = prep.head
+        if subj.pos_ not in ("PRON", "NOUN", "PROPN") or subj.dep_ in ("nsubj", "nsubjpass"):
+            continue
+        if any(c.pos_ in ("VERB", "AUX") and c.dep_ not in ("relcl", "advcl", "acl") for c in subj.children):
+            continue
+
+        has_hyph_or_noun = any(doc[k].tag_ == "HYPH" for k in range(prep.i + 1, t.i)) or any(
+            c.pos_ in ("NOUN", "PROPN") and c.i < t.i for c in t.subtree
+        )
+        if not has_hyph_or_noun:
+            continue
+
+        if t.i + 1 >= len(doc) or doc[t.i + 1].is_punct:
+            continue
+        obj_tok = next(
+            (
+                cand for cand in doc
+                if cand.i > t.i
+                and cand.dep_ in ("appos", "npadvmod", "nmod", "dobj")
+                and cand.head.i in (subj.i, t.i)
+                and min(x.i for x in cand.subtree) == t.i + 1
+            ),
+            None,
+        )
+        if obj_tok is None:
+            continue
+
+        lemma = t.lemma_.lower()
+        if getattr(db, "available", False) and not db.lookup(lemma, pos="VERB", limit=1):
+            continue
+
+        recovered[t.i] = {"subj": subj, "verb": t, "obj": obj_tok}
+
+    return recovered
+
+
 # ============================================================
 # 1. イディオム・句動詞・定型表現の抽出
 # ============================================================
@@ -243,6 +313,7 @@ def extract_expressions(doc, nlp) -> tuple[list[dict], set[int], list[tuple[int,
     from dictionary import get_dict
     db = get_dict()
     tm, pm, ja_map = _ensure_matchers(nlp)
+    recovered_verbs = recover_mistagged_verbs(doc, db)
 
     candidates: list[dict] = []
 
@@ -310,21 +381,60 @@ def extract_expressions(doc, nlp) -> tuple[list[dict], set[int], list[tuple[int,
 
     # (C) 依存構造ベースの句動詞 (3語句動詞優先 -> 2語句動詞; 目的語挟み込みも捕捉)
     for token in doc:
+        is_recovered_v = token.i in recovered_verbs
         prt_children = [c for c in token.children if c.dep_ == "prt"]
         is_root_imp = (
             token.i == 0
             and token.dep_ == "ROOT"
             and token.pos_ in ("NOUN", "PROPN")
         )
-        if token.pos_ != "VERB":
+        if token.pos_ != "VERB" and not is_recovered_v:
             # 長い関係詞節の後や文頭命令文 ("Stick to...", "Power up") で動詞が NOUN/PROPN 誤タグされた場合を救済
             if not prt_children and not is_root_imp:
                 continue
+
+        v_lem = token.lemma_.lower() if (token.pos_ == "VERB" or is_recovered_v) else token.lower_
+
+        # (C0) 目的語を挟む他動詞+前置詞定型表現 ("force X on Y", "deprive X of Y" 等)
+        obj_heads = [c for c in token.children if c.dep_ == "dobj"]
+        if is_recovered_v:
+            obj_heads.append(recovered_verbs[token.i]["obj"])
+        seen_prep_ids: set[int] = set()
+        trans_prep_cands = []
+        for parent_cand in [token] + obj_heads:
+            for pc in parent_cand.children:
+                if (
+                    pc.dep_ == "prep"
+                    and token.i < pc.i <= token.i + 6
+                    and pc.i not in seen_prep_ids
+                    and any(gc.dep_ == "pobj" for gc in pc.children)
+                ):
+                    seen_prep_ids.add(pc.i)
+                    trans_prep_cands.append(pc)
+        for pc in trans_prep_cands:
+            t_spec = _TRANSITIVE_PREP_IDIOMS.get((v_lem, pc.lower_))
+            if t_spec:
+                ph_key, ph_ja = t_spec
+                candidates.append({
+                    "phrase": ph_key,
+                    "surface": f"{token.text} ... {pc.text}" if pc.i - token.i > 1 else doc[token.i:pc.i + 1].text,
+                    "ja": ph_ja,
+                    "kind": "phrasal",
+                    "start": token.i,
+                    "end": pc.i + 1,
+                    "priority": 3,
+                    "source": "transitive_prep_curated",
+                    "token_indices": {token.i, pc.i},
+                })
+
+        if is_recovered_v and not prt_children:
+            continue
+
         adp_children = [
             c for c in token.children
             if c.pos_ in ("ADP", "ADV") and c.dep_ in ("prep", "advmod")
         ]
-        verb_lemma = token.lower_ if token.pos_ != "VERB" else token.lemma_.lower()
+        verb_lemma = v_lem
 
         # 3語句動詞 (例: give up on, live up to, run out of, talk him out of)
         p1_cands = list(dict.fromkeys(
@@ -531,7 +641,7 @@ def extract_expressions(doc, nlp) -> tuple[list[dict], set[int], list[tuple[int,
         seen_phrase.add(c["phrase"])
         used_tokens |= c["token_indices"]
         # 連続したスパンならチャンク保護対象に登録
-        if c["end"] - c["start"] <= 6:
+        if len(c["token_indices"]) == (c["end"] - c["start"]) and c["end"] - c["start"] <= 6:
             protected_spans.append((c["start"], c["end"]))
         selected.append({
             "phrase": c["phrase"],
@@ -744,7 +854,7 @@ def _dep_depth(tok) -> int:
     return d
 
 
-def _classify_clauses(doc) -> dict[int, dict[str, Any]]:
+def _classify_clauses(doc, recovered_verbs: dict[int, dict[str, Any]] | None = None) -> dict[int, dict[str, Any]]:
     """
     doc 内の有限節（主節・従属節・等位節・関係詞節・命令文）ごとに 5 文型 (SV/SVC/SVO/SVOO/SVOC) を判定し、
     {clause_head_token_i: {"pattern": str, "elements": dict[str, str], "priority": int}} を返す。
@@ -1021,16 +1131,33 @@ def _classify_clauses(doc) -> dict[int, dict[str, Any]]:
             "priority": _CLAUSE_PRIORITY.get(outer.dep_, 5),
         }
 
+    if recovered_verbs:
+        for v_idx, info in recovered_verbs.items():
+            if v_idx not in clause_by_head:
+                clause_by_head[v_idx] = {
+                    "pattern": "SVO",
+                    "elements": {
+                        "S": _short_phrase(info["subj"], doc),
+                        "V": info["verb"].text,
+                        "O": _short_phrase(info["obj"], doc),
+                    },
+                    "priority": 1,
+                }
+
     return clause_by_head
 
 
-def _label_chunk(span) -> str:
+def _label_chunk(span, recovered_verbs: dict[int, dict[str, Any]] | None = None) -> str:
     """チャンクの代表トークンから学習者向けの短い役割ラベルを付与する。"""
     toks = [t for t in span if not t.is_punct and not t.is_space]
     if not toks:
         return ""
     first = toks[0]
     deps = {t.dep_ for t in toks}
+    if recovered_verbs and any(t.i in recovered_verbs for t in toks):
+        return "主節・述部"
+    if len(toks) >= 2 and (toks[0].lower_, toks[1].lower_) in _MULTI_CONJ_PREV:
+        return "従属節"
     if first.dep_ == "mark" or first.lower_ in ("when", "if", "because", "although", "though", "while", "since", "unless", "until", "before", "after"):
         return "従属節"
     if any(t.dep_ == "relcl" for t in toks) or (first.lower_ in ("who", "which", "that", "whose", "where") and first.dep_ in ("nsubj", "dobj", "pobj", "advmod", "nsubjpass")):
@@ -1082,16 +1209,48 @@ def split_chunks(doc, protected_spans: list[tuple[int, int]] | None = None) -> l
                 for i in range(lo + 1, hi + 1):
                     no_cut.add(i)
 
+    # ハイフン複合語 (day-to-day 等) の内部を分割しない
+    for tok in doc:
+        if tok.tag_ == "HYPH" or (tok.text in ("-", "–") and tok.i > 0 and not doc[tok.i - 1].whitespace_ and not tok.whitespace_):
+            if tok.i > 0:
+                no_cut.add(tok.i)
+            if tok.i + 1 < n:
+                no_cut.add(tok.i + 1)
+
+    # 2語複合接続詞 (now that / so that / even though 等) の境界は前語の前で切る
+    multi_conj_seconds: set[int] = set()
+    for i in range(1, n):
+        if (doc[i - 1].lower_, doc[i].lower_) in _MULTI_CONJ_PREV:
+            no_cut.add(i)
+            multi_conj_seconds.add(i)
+
+    # 誤タグ復元された本動詞の前は前置詞句から切り離す
+    recovered = recover_mistagged_verbs(doc)
     cuts: set[int] = set()
+    for v_idx in recovered:
+        if 0 < v_idx < n:
+            no_cut.discard(v_idx)
+            cuts.add(v_idx)
 
     for i, tok in enumerate(doc):
         if i == 0:
             continue
 
-        # 句読点 (, ; : ... — ! ?) の直後で切る
+        # 句読点 (, ; : ... — ! ?) の直後で切る (複合語ハイフン "-"・無空白 "–" は除外)
         prev = doc[i - 1]
-        if prev.text in (",", ";", ":", "...", "—", "–", "!", "?", "!!", "?!", "."):
+        if prev.text in (",", ";", ":", "...", "—", "!", "?", "!!", "?!", ".") or (prev.text == "–" and prev.whitespace_):
             cuts.add(i)
+            continue
+
+        if i in multi_conj_seconds:
+            is_clause_start = (
+                tok.dep_ == "mark"
+                or tok.head.dep_ in ("advcl", "ccomp", "acl")
+                or (tok.head.dep_ == "relcl" and tok.i == min(t.i for t in tok.head.subtree))
+            )
+            if is_clause_start and i - 1 > 0:
+                no_cut.discard(i - 1)
+                cuts.add(i - 1)
             continue
 
         if i in no_cut:
@@ -1163,7 +1322,7 @@ def split_chunks(doc, protected_spans: list[tuple[int, int]] | None = None) -> l
             merged_ranges.append((sp.start, sp.end))
 
     # 1語だけの孤立機能語チャンク (文頭の "But", "And", "So" 以外で短すぎる場合) は極端に細切れにならないよう調整
-    clause_map = _classify_clauses(doc)
+    clause_map = _classify_clauses(doc, recovered_verbs=recovered)
     chunks: list[dict] = []
     for s, e in merged_ranges:
         sp = doc[s:e]
@@ -1172,7 +1331,7 @@ def split_chunks(doc, protected_spans: list[tuple[int, int]] | None = None) -> l
             continue
         item: dict[str, Any] = {
             "text": txt,
-            "role": _label_chunk(sp),
+            "role": _label_chunk(sp, recovered_verbs=recovered),
             "start": s,
             "end": e,
         }
@@ -1477,8 +1636,16 @@ def explain_grammar(
             span_end = min(sub_toks[-1].i + 1, ant_start + 12)
             span_txt = doc[ant_start:span_end].text
             if rel_markers:
-                _add("relative_clause", "関係詞節 (後置修飾)", span_txt,
-                     f"関係詞「{rel_markers[0].text}」以下の節が直前の名詞「{tok.head.text}」を後ろから修飾しています。")
+                first_rel = rel_markers[0]
+                if (
+                    first_rel.lower_ == "that"
+                    and first_rel.i > 0
+                    and (doc[first_rel.i - 1].lower_, "that") in _MULTI_CONJ_PREV
+                ):
+                    pass
+                else:
+                    _add("relative_clause", "関係詞節 (後置修飾)", span_txt,
+                         f"関係詞「{first_rel.text}」以下の節が直前の名詞「{tok.head.text}」を後ろから修飾しています。")
             else:
                 # 関係代名詞の省略 (接触節: "the strength we need")
                 has_subj = any(c.dep_ in ("nsubj", "nsubjpass") for c in children)

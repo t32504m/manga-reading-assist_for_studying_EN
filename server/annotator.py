@@ -1546,6 +1546,8 @@ def _extract_from_doc(
     consumed = consumed_override or set()
 
     # ---- 単語抽出 + 2層保留分類 ----
+    from linguistic import recover_mistagged_verbs
+    recovered_verbs = recover_mistagged_verbs(doc, db if use_sqlite else None)
     seen: set[str] = set()
     words: list[dict] = []
     held: list[dict] = []
@@ -1568,28 +1570,30 @@ def _extract_from_doc(
             continue
         seen.add(lemma)
 
+        eff_pos = "VERB" if token.i in recovered_verbs else token.pos_
+
         # 固有名詞・NER は原則非表示 (ノイズ混入防止)
-        if token.pos_ == "PROPN" or token.ent_type_ in (
+        if eff_pos == "PROPN" or token.ent_type_ in (
             "PERSON", "ORG", "GPE", "LOC", "NORP", "FAC", "PRODUCT", "EVENT", "WORK_OF_ART"
         ):
             if use_sqlite and not db.has_entry(lemma):
                 held.append({
-                    "word": raw_w, "lemma": lemma, "pos": token.pos_,
+                    "word": raw_w, "lemma": lemma, "pos": eff_pos,
                     "category": "held_noise", "reason": "proper_noun_ner",
                 })
             continue
 
-        if token.pos_ not in ("VERB", "NOUN", "ADJ", "ADV"):
+        if eff_pos not in ("VERB", "NOUN", "ADJ", "ADV"):
             continue
 
         # 辞書引き (POS整合 + アンサンブル + 接頭辞分解フォールバック)
         if use_sqlite:
-            ja, src = db.lookup_summary(lemma, pos=token.pos_)
+            ja, src = db.lookup_summary(lemma, pos=eff_pos)
             if not ja and raw_w.lower() != lemma:
-                ja, src = db.lookup_summary(raw_w.lower(), pos=token.pos_)
-            level, level_src = db.get_cefr(lemma, pos=token.pos_)
+                ja, src = db.lookup_summary(raw_w.lower(), pos=eff_pos)
+            level, level_src = db.get_cefr(lemma, pos=eff_pos)
             if level == "unknown" and raw_w.lower() != lemma:
-                level, level_src = db.get_cefr(raw_w.lower(), pos=token.pos_)
+                level, level_src = db.get_cefr(raw_w.lower(), pos=eff_pos)
         else:
             ja = ejdict.get(lemma, "")
             src = "ejdict" if ja else ""
@@ -1601,7 +1605,7 @@ def _extract_from_doc(
             held.append({
                 "word": raw_w,
                 "lemma": lemma,
-                "pos": token.pos_,
+                "pos": eff_pos,
                 "category": cat,
                 "reason": reason,
             })
@@ -1617,7 +1621,7 @@ def _extract_from_doc(
         entry_word = {
             "word": raw_w,
             "lemma": lemma,
-            "pos": token.pos_,
+            "pos": eff_pos,
             "level": level,
             "level_source": level_src,
             "ja": ja,
@@ -1705,14 +1709,35 @@ def lookup_word(word: str, context_text: str = "") -> dict:
     if not cleaned:
         return {"word": word, "lemma": "", "pos": "", "level": "", "ja": "", "senses": [], "source": ""}
 
-    # 口語正規化 + spaCy レンマ化
+    # 口語正規化 + 文脈付き spaCy レンマ化・品詞判定
     norm = _normalize_slang(cleaned.lower())
-    doc = _get_nlp()(norm)
-    tok = doc[0] if len(doc) > 0 else None
-    lemma = tok.lemma_.lower() if tok is not None else cleaned.lower()
-    pos = tok.pos_ if tok is not None else None
-
+    nlp = _get_nlp()
     db = get_dict()
+
+    lemma = cleaned.lower()
+    pos = None
+    ctx_clean = _clean_for_nlp(context_text) if context_text else ""
+    if ctx_clean and " " not in norm:
+        from linguistic import recover_mistagged_verbs
+
+        ctx_doc = nlp(_normalize_slang(ctx_clean))
+        recovered_ctx = recover_mistagged_verbs(ctx_doc, db if db.available else None)
+        cleaned_low = cleaned.lower()
+        ctx_tok = next(
+            (t for t in ctx_doc if t.text.strip(".,!?'\";:()[]").lower() == cleaned_low),
+            None,
+        )
+        if ctx_tok is None:
+            ctx_tok = next((t for t in ctx_doc if t.lemma_.lower() == cleaned_low), None)
+        if ctx_tok is not None:
+            lemma = ctx_tok.lemma_.lower()
+            pos = "VERB" if ctx_tok.i in recovered_ctx else ctx_tok.pos_
+
+    if pos is None:
+        doc = nlp(norm)
+        tok = doc[0] if len(doc) > 0 else None
+        lemma = tok.lemma_.lower() if tok is not None else cleaned.lower()
+        pos = tok.pos_ if tok is not None else None
     if db.available:
         # フレーズに展開された場合 (gonna -> going to 等) や通常単語を検索
         if " " in norm:

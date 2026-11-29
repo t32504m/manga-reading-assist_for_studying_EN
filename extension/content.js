@@ -191,7 +191,7 @@
     const key = String(pos ?? "").trim().toUpperCase();
     const meta = POS_SHORT_META[key];
     if (!meta) return "";
-    return `<span title="${escapeHtml(meta.full)} (${escapeHtml(key)})" style="display:inline-block;font-size:10px;font-weight:700;line-height:1.25;padding:0 4px;border-radius:3px;margin-right:4px;vertical-align:middle;color:${meta.color};background:${meta.bg};border:1px solid ${meta.border}">[${meta.short}]</span>`;
+    return `<span title="${escapeHtml(meta.full)} (${escapeHtml(key)})" style="display:inline-block;font-size:10px;font-weight:700;line-height:1.25;padding:0 4px;border-radius:3px;margin-right:4px;vertical-align:middle;color:${meta.color};background:${meta.bg};border:1px solid ${meta.border}">${meta.short}</span>`;
   }
 
   function renderDictBtn(word) {
