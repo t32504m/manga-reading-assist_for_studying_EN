@@ -33,6 +33,7 @@ ALLOWED_ROOT_FILES = (
 
 ALLOWED_SERVER_NON_PY = (
     "requirements.txt",
+    "find_venv.bat",
     "native_host.bat",
     "config.example.json",
 )
@@ -47,6 +48,8 @@ FORBIDDEN_EXACT_OR_PARTS = (
     "テスト画像",
     "test_images/",
     "/venv/",
+    "/.venv_dir",
+    "/.stage/",
     "/models/",
     "/bin/",
     "/dict_sources/",
@@ -138,6 +141,9 @@ def build_zip(*, out_path: Path | None = None, dry_run: bool = False) -> Path:
     entries = collect_release_files()
     arcnames = [f"{archive_prefix}/{rel}" for _, rel in entries]
     violations = validate_arcnames(arcnames)
+    for src, rel in entries:
+        if rel.lower().endswith(".bat") and b"\n" in src.read_bytes().replace(b"\r\n", b""):
+            violations.append(f"{archive_prefix}/{rel} (.bat に LF 改行が含まれています)")
     if violations:
         raise RuntimeError("配布ファイル検証に失敗しました:\n  - " + "\n  - ".join(violations))
 
@@ -157,7 +163,10 @@ def build_zip(*, out_path: Path | None = None, dry_run: bool = False) -> Path:
     try:
         with zipfile.ZipFile(tmp_target, "r") as zf:
             names_in_zip = zf.namelist()
-        zip_violations = validate_arcnames(names_in_zip)
+            zip_violations = validate_arcnames(names_in_zip)
+            for name in names_in_zip:
+                if name.lower().endswith(".bat") and b"\n" in zf.read(name).replace(b"\r\n", b""):
+                    zip_violations.append(f"{name} (.bat に LF 改行が含まれています)")
         if zip_violations:
             raise RuntimeError("ZIP内自己検証に失敗しました:\n  - " + "\n  - ".join(zip_violations))
         tmp_target.replace(target)

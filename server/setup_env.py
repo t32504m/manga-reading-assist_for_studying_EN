@@ -76,6 +76,18 @@ def _ensure_torch_dll_path() -> None:
                 pass
 
 
+def _short_stage_root() -> Path:
+    """260文字パス上限を回避するため、一時展開・HF取得用の短い作業ディレクトリを返す。"""
+    root = Path.home() / ".mra" / "stage"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    except Exception:
+        fallback = SERVER_DIR / ".stage"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
 def _dist_version(name: str) -> str | None:
     try:
         return importlib.metadata.version(name)
@@ -182,20 +194,36 @@ def step_surya_models(*, force: bool = False) -> None:
         if not force and (dst / "config.json").is_file():
             print(f"[skip] {subdir} 配置済")
             continue
-        dst.mkdir(parents=True, exist_ok=True)
         repo, rev = ckpt.split("@", 1) if "@" in ckpt else (ckpt, None)
-        loaded_from_cache = False
-        if not force:
-            try:
-                snapshot_download(repo, revision=rev, local_dir=str(dst), local_files_only=True)
-                loaded_from_cache = True
-                print(f"[ok] {subdir} をローカルキャッシュから {dst} へ配置しました")
-            except Exception:
-                loaded_from_cache = False
-        if not loaded_from_cache:
-            print(f"[download] {repo} ({rev or 'main'}) -> {dst} ...")
-            snapshot_download(repo, revision=rev, local_dir=str(dst), force_download=force)
-            print(f"[ok] {subdir} ダウンロード・配置完了: {dst}")
+        with tempfile.TemporaryDirectory(dir=str(_short_stage_root()), ignore_cleanup_errors=True) as tmp_dir:
+            stage_dir = Path(tmp_dir)
+            loaded_from_cache = False
+            if not force:
+                try:
+                    snapshot_download(repo, revision=rev, local_dir=str(stage_dir), local_files_only=True)
+                    loaded_from_cache = True
+                    print(f"[ok] {subdir} をローカルキャッシュから取得しました")
+                except Exception:
+                    loaded_from_cache = False
+            if not loaded_from_cache:
+                print(f"[download] {repo} ({rev or 'main'}) -> {dst} ...")
+                snapshot_download(repo, revision=rev, local_dir=str(stage_dir), force_download=force)
+
+            dst.mkdir(parents=True, exist_ok=True)
+            stale_cache = dst / ".cache"
+            if stale_cache.exists():
+                shutil.rmtree(stale_cache, ignore_errors=True)
+            for item in stage_dir.iterdir():
+                if item.name == ".cache":
+                    continue
+                target = dst / item.name
+                if target.exists():
+                    if target.is_dir():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                shutil.move(str(item), str(target))
+            print(f"[ok] {subdir} 配置完了: {dst}")
         if not (dst / "config.json").is_file():
             raise RuntimeError(f"Surya ローカルモデル配置に失敗しました: {dst / 'config.json'}")
 
@@ -269,7 +297,7 @@ def step_llama_bin(*, force_cpu: bool = False, force: bool = False) -> None:
     print(f"[select] {tag} / {asset_name}")
 
     BIN_LLAMA_DIR.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=str(BIN_LLAMA_DIR.parent)) as tmp_dir:
+    with tempfile.TemporaryDirectory(dir=str(_short_stage_root()), ignore_cleanup_errors=True) as tmp_dir:
         tmp_path = Path(tmp_dir)
         zip_path = tmp_path / asset_name
         _download_stream(url, zip_path, asset_name)
@@ -301,13 +329,22 @@ def step_plamo_model(*, force: bool = False) -> None:
     from huggingface_hub import hf_hub_download
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    stale_cache = MODELS_DIR / ".cache"
+    if stale_cache.exists():
+        shutil.rmtree(stale_cache, ignore_errors=True)
     print(f"[download] {PLAMO_REPO} / {PLAMO_FILENAME} (~547 MB)...")
-    hf_hub_download(
-        repo_id=PLAMO_REPO,
-        filename=PLAMO_FILENAME,
-        local_dir=str(MODELS_DIR),
-        force_download=force,
-    )
+    with tempfile.TemporaryDirectory(dir=str(_short_stage_root()), ignore_cleanup_errors=True) as tmp_dir:
+        downloaded = Path(
+            hf_hub_download(
+                repo_id=PLAMO_REPO,
+                filename=PLAMO_FILENAME,
+                local_dir=tmp_dir,
+                force_download=force,
+            )
+        )
+        if dst.exists():
+            dst.unlink()
+        shutil.move(str(downloaded), str(dst))
     print(f"[ok] PLaMo 3 GGUF 配置完了: {dst}")
 
 

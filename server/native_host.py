@@ -40,8 +40,14 @@ _PROTO_OUT = sys.stdout.buffer
 _send_lock = threading.Lock()
 
 SERVER_DIR = Path(__file__).resolve().parent
-VENV_PYTHON = SERVER_DIR / "venv" / "Scripts" / "python.exe"
-VENV_PYTHONW = SERVER_DIR / "venv" / "Scripts" / "pythonw.exe"
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from venv_path import resolve_existing_venv
+
+_DEFAULT_VENV = resolve_existing_venv(SERVER_DIR)
+VENV_PYTHON = _DEFAULT_VENV / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+VENV_PYTHONW = _DEFAULT_VENV / ("Scripts" if os.name == "nt" else "bin") / ("pythonw.exe" if os.name == "nt" else "python")
 LOG_PATH = SERVER_DIR / "server.log"
 PID_PATH = SERVER_DIR / "server.pid"
 LOCK_PATH = SERVER_DIR / ".launcher.lock"
@@ -223,9 +229,18 @@ def _get_health(host: str, port: int) -> dict | None:
     return None
 
 
+def _resolve_venv_pythons() -> tuple[Path, Path]:
+    venv_dir = resolve_existing_venv(SERVER_DIR)
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe", venv_dir / "Scripts" / "pythonw.exe"
+    py = venv_dir / "bin" / "python"
+    return py, py
+
+
 def _start_server(host: str = "127.0.0.1", port: int = 8000, idle_timeout_min: int = 10) -> dict:
-    if not VENV_PYTHON.exists():
-        return {"ok": False, "error": f"venv python が見つかりません: {VENV_PYTHON}"}
+    venv_python, venv_pythonw = _resolve_venv_pythons()
+    if not venv_python.exists():
+        return {"ok": False, "error": f"venv python が見つかりません: {venv_python}"}
 
     with _launcher_lock():
         h = _get_health(host, port)
@@ -257,7 +272,7 @@ def _start_server(host: str = "127.0.0.1", port: int = 8000, idle_timeout_min: i
         env["PYTHONUTF8"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
 
-        py_exe = VENV_PYTHONW if (os.name == "nt" and VENV_PYTHONW.exists()) else VENV_PYTHON
+        py_exe = venv_pythonw if (os.name == "nt" and venv_pythonw.exists()) else venv_python
         cmd = [
             str(py_exe),
             "-m", "uvicorn",

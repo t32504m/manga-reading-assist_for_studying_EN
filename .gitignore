@@ -1,5 +1,7 @@
 # Python
 server/venv/
+server/.venv_dir
+server/.stage/
 server/__pycache__/
 server/*.pyc
 *.pyc
