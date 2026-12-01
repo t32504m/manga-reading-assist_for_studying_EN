@@ -150,10 +150,14 @@ def _run_ocr_cached(
     return raw_text, eff, False
 
 
+_OCR_PREFETCH_MAX = 6
+_OCR_PREFETCH_PAUSE_SEC = 0.20
+
+
 def _start_ocr_prefetch(crops: list[str]) -> None:
-    """/analyze 完了後、空き時間を使って読み順先頭からバックグラウンド先読みする。"""
+    """/analyze 完了後、GPU/DWM へ配慮しつつ読み順先頭数件だけをバックグラウンド先読みする。"""
     global _prefetch_gen
-    valid = [c for c in crops[:20] if c]
+    valid = [c for c in crops[:_OCR_PREFETCH_MAX] if c]
     if not valid:
         return
     with _prefetch_lock:
@@ -166,7 +170,8 @@ def _start_ocr_prefetch(crops: list[str]) -> None:
         st = _get_startup_snapshot()
         if st.get("state") == "error" or st.get("error"):
             return
-        for crop_b64 in valid:
+        last_idx = len(valid) - 1
+        for idx, crop_b64 in enumerate(valid):
             while True:
                 with _prefetch_lock:
                     if gen != _prefetch_gen:
@@ -176,10 +181,16 @@ def _start_ocr_prefetch(crops: list[str]) -> None:
                 if not busy:
                     break
                 time.sleep(0.05)
+            cache_hit = False
             try:
-                _run_ocr_cached(crop_b64, is_prefetch=True)
+                _, _, cache_hit = _run_ocr_cached(crop_b64, is_prefetch=True)
             except Exception:
                 pass
+            if idx < last_idx and not cache_hit:
+                time.sleep(_OCR_PREFETCH_PAUSE_SEC)
+                with _prefetch_lock:
+                    if gen != _prefetch_gen:
+                        return
 
     threading.Thread(target=_worker, daemon=True, name="ocr-prefetch").start()
 
@@ -459,6 +470,7 @@ def health():
     db = dictionary.get_dict()
     dict_info = db.stats() if st["ocr_ready"] else {"available": db.available}
     ocr_cfg = config_store.get_config().get("ocr_engine", "auto")
+    probe_cuda = bool(st["ocr_ready"])
     return {
         "status": "ok",
         "state": st["state"],
@@ -468,8 +480,8 @@ def health():
         "model_loaded": st["detect_ready"],
         "detector_backend": detector.get_backend(),
         "ocr_engine": ocr_cfg,
-        "effective_ocr_engine": annotator.get_effective_ocr_engine(ocr_cfg),
-        "cuda_available": annotator.has_cuda_gpu(),
+        "effective_ocr_engine": annotator.get_effective_ocr_engine(ocr_cfg, probe_cuda=probe_cuda),
+        "cuda_available": annotator.has_cuda_gpu(probe=probe_cuda),
         "pid": os.getpid(),
         "uptime_sec": round(time.monotonic() - st["started_at"], 1),
         "error": st["error"],

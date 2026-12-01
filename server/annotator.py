@@ -88,10 +88,10 @@ _ejdict: dict[str, str] | None = None
 _phrasal_dict: dict[str, str] | None = None
 
 
-def has_cuda_gpu() -> bool:
-    """CUDA GPU が利用可能かをキャッシュ付きで判定する。"""
+def has_cuda_gpu(probe: bool = True) -> bool | None:
+    """CUDA GPU が利用可能かをキャッシュ付きで判定する。probe=False 時は未判定でも import torch しない。"""
     global _cuda_available
-    if _cuda_available is None:
+    if _cuda_available is None and probe:
         try:
             import torch
             _cuda_available = bool(torch.cuda.is_available())
@@ -100,8 +100,8 @@ def has_cuda_gpu() -> bool:
     return _cuda_available
 
 
-def get_effective_ocr_engine(configured: str | None = None) -> str:
-    """設定値と CUDA GPU の有無から実効 OCR エンジン ('rapidocr' | 'surya') を返す。"""
+def get_effective_ocr_engine(configured: str | None = None, probe_cuda: bool = True) -> str:
+    """設定値と CUDA GPU の有無から実効 OCR エンジン ('rapidocr' | 'surya' | 'auto') を返す。"""
     if configured is None:
         try:
             import config_store
@@ -113,7 +113,10 @@ def get_effective_ocr_engine(configured: str | None = None) -> str:
         return "rapidocr"
     if mode == "surya":
         return "surya"
-    return "surya" if has_cuda_gpu() else "rapidocr"
+    cuda = has_cuda_gpu(probe=probe_cuda)
+    if cuda is None:
+        return "auto"
+    return "surya" if cuda else "rapidocr"
 
 
 # ============================================================
@@ -1342,7 +1345,24 @@ _LI_TO_U_PATS = {"li", "l1", "1i"}
 _OCR_DIGIT_MAP_I = str.maketrans({"0": "o", "1": "i", "5": "s", "8": "b"})
 _OCR_DIGIT_MAP_L = str.maketrans({"0": "o", "1": "l", "5": "s", "8": "b"})
 _OCR_CONTRACTION_RE = re.compile(
-    r"\b(COULD|WOULD|SHOULD|DID|DO|DOES|HAS|HAVE|HAD|WAS|WERE|IS|ARE|WO|CA|MUST)N[I1l;|]T\b",
+    r"\b(COULD|WOULD|SHOULD|DID|DO|DOES|HAS|HAVE|HAD|WAS|WERE|IS|ARE|WO|CA|MUST|AI)N[I1l;|.,`´:]T\b",
+    re.IGNORECASE,
+)
+_OCR_APOSTROPHE_CONTR_RES = (
+    re.compile(r"(?<![A-Za-z0-9./:@])(I)[.,`´](M|LL|VE|D)\b(?!\.)", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9./:@])(HE|SHE|IT|THAT|THERE|HERE|WHAT|WHO|WHERE|WHEN|WHY|HOW|LET|"
+        r"EVERYONE|SOMEONE|ANYONE|NOBODY|SOMEBODY|EVERYBODY|NOTHING|SOMETHING)[.,`´](S)\b(?!\.)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![A-Za-z0-9./:@])(YOU|WE|THEY)[.,`´](RE|VE|LL|D)\b(?!\.)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9./:@])(HE|SHE|IT|THAT|THERE|WHO|WHAT|WHERE)[.,`´](LL|D)\b(?!\.)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9./:@])(COULD|WOULD|SHOULD|MIGHT|MUST)[.,`´](VE)\b(?!\.)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9./:@])(Y)[.,`´](ALL)\b(?!\.)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9./:@,])([A-Za-z]{2,})[,`´](S)\b(?![,A-Za-z0-9])", re.IGNORECASE),
+)
+_OCR_ID_CARD_PREV_RE = re.compile(
+    r"\b(?:MY|YOUR|HIS|HER|THEIR|OUR|AN?|THE|FAKE|PHOTO|STUDENT)\s+$",
     re.IGNORECASE,
 )
 _OCR_PRONOUN_CONTR_PIPE_RE = re.compile(r"(?<![A-Za-z0-9])\|(['’](?:m|ll|ve|d))\b", re.IGNORECASE)
@@ -1509,6 +1529,16 @@ def repair_ocr_text(text: str) -> tuple[str, list[dict[str, str]]]:
         return fixed
 
     step1 = _OCR_CONTRACTION_RE.sub(_sub_contr, text)
+
+    for apo_re in _OCR_APOSTROPHE_CONTR_RES:
+        def _sub_apo(m: re.Match, src_ref: str = step1) -> str:
+            orig = m.group(0)
+            if orig.upper() == "I.D" and _OCR_ID_CARD_PREV_RE.search(src_ref[:m.start()]):
+                return orig
+            fixed = f"{m.group(1)}'{m.group(2)}"
+            repairs.append({"from": orig, "to": fixed})
+            return fixed
+        step1 = apo_re.sub(_sub_apo, step1)
 
     def _sub_pron_contr(m: re.Match) -> str:
         orig = m.group(0)

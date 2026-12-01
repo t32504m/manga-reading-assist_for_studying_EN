@@ -153,7 +153,7 @@ function ensureBgBridge() {
       bgBridgePending.delete(initId);
       _clearBgBridge("Native Bridge handshake timeout");
       resolve(null);
-    }, 3000);
+    }, 8000);
 
     bgBridgePending.set(initId, {
       resolve: (resp) => {
@@ -955,16 +955,8 @@ async function analyzeCombinedText(tabId, payload) {
     }
 
     let data;
-    const httpUp = (activeStartup && !activeStartup.aborted) || (await isHttpBackendAlive(backend, 350));
-    if (httpUp) {
-      const ready = await waitUntilOcrReady(tabId, backend, payload.region_id);
-      if (!ready.ok) {
-        await sendToTab(tabId, {
-          type: "MRA_WORDS",
-          data: { region_id: payload.region_id, text: payload.text || "", words: [], phrasal_verbs: [], held: [], error: ready.error },
-        });
-        return;
-      }
+    const h = await checkHealth(backend, 350);
+    if (h && h.status === "ok" && h.ocr_ready) {
       const res = await fetch(`${backend}/analyze_text`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1320,6 +1312,18 @@ if (chrome.contextMenus?.onClicked) {
   });
 }
 
+async function handleAnalyzePageCommand(tab) {
+  if (!tab || !tab.id) return;
+  if (/^https?:/.test(tab.url || "")) {
+    const sel = await getSelectionTextFromTab(tab.id);
+    if (sel) {
+      await analyzeSelectionOnTab(tab, sel);
+      return;
+    }
+  }
+  await analyze(tab);
+}
+
 function runCommandDedup(command, tab) {
   const key = `${tab?.id || "global"}:${command}`;
   const now = Date.now();
@@ -1327,7 +1331,7 @@ function runCommandDedup(command, tab) {
   if (now - prev < 350) return;
   lastHotkeyAt.set(key, now);
 
-  if (command === "analyze-page") analyze(tab);
+  if (command === "analyze-page") handleAnalyzePageCommand(tab);
   else if (command === "clear-overlay") clearOverlay(tab);
   else if (command === "toggle-mode") toggleMode(tab);
   else if (command === "select-region") startSelectRegion(tab);
