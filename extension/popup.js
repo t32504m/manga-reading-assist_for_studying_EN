@@ -13,6 +13,7 @@ const $logView = document.getElementById("log_view");
 const $logMeta = document.getElementById("log_meta");
 const $refreshLogs = document.getElementById("refresh_logs");
 const $copyLogs = document.getElementById("copy_logs");
+const $ocrEngine = document.getElementById("ocr_engine");
 
 let pollTimer = null;
 
@@ -103,7 +104,11 @@ async function healthCheck({ quiet = false } = {}) {
       $dot.className = "ok";
       const idleMin = health.idle_timeout_min;
       const idleInfo = idleMin > 0 ? `・自動終了${idleMin}分` : "・自動終了OFF";
-      $statusText.textContent = `稼働中 (準備OK${idleInfo})`;
+      const ocrLabel = health.effective_ocr_engine === "rapidocr" ? "RapidOCR" : "Surya";
+      $statusText.textContent = `稼働中 (${ocrLabel}${idleInfo})`;
+      if ($ocrEngine && health.ocr_engine) {
+        $ocrEngine.value = health.ocr_engine;
+      }
       $startBtn.style.display = "none";
       $stopBtn.textContent = "停止";
       $stopBtn.style.display = "inline-block";
@@ -281,10 +286,66 @@ const $autoClear = document.getElementById("auto_clear");
 const $autoReanalyze = document.getElementById("auto_reanalyze");
 chrome.storage.sync.get(["autoClearOnPageTurn", "autoReanalyzeOnPageTurn"]).then((st) => {
   const ac = st.autoClearOnPageTurn !== undefined ? !!st.autoClearOnPageTurn : true;
+  const ar = st.autoReanalyzeOnPageTurn !== undefined ? !!st.autoReanalyzeOnPageTurn : true;
   $autoClear.checked = ac;
-  $autoReanalyze.checked = !!st.autoReanalyzeOnPageTurn;
+  $autoReanalyze.checked = ac && ar;
   $autoReanalyze.disabled = !ac;
 });
+
+if ($ocrEngine) {
+  chrome.storage.sync.get("ocrEngine").then(({ ocrEngine }) => {
+    if (ocrEngine) $ocrEngine.value = ocrEngine;
+  });
+  $ocrEngine.addEventListener("change", async () => {
+    const eng = $ocrEngine.value || "auto";
+    await chrome.storage.sync.set({ ocrEngine: eng });
+    try {
+      const url = normalize($url.value);
+      await fetch(url + "/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ocr_engine: eng }),
+      });
+      healthCheck({ quiet: true });
+    } catch (_) {}
+  });
+}
+
+async function checkShortcuts() {
+  if (!chrome.commands?.getAll) return;
+  try {
+    const cmds = await chrome.commands.getAll();
+    const byName = new Map(cmds.map((c) => [c.name, c.shortcut || ""]));
+    const setKbd = (btnId, cmdName) => {
+      const span = document.querySelector(`#${btnId} .kbd`);
+      if (span) span.textContent = byName.get(cmdName) || "未割当";
+    };
+    setKbd("analyze", "analyze-page");
+    setKbd("select_region", "select-region");
+    setKbd("clear", "clear-overlay");
+
+    const analyzeKey = byName.get("analyze-page") || "";
+    const $warn = document.getElementById("shortcut_warn");
+    const $warnText = document.getElementById("shortcut_warn_text");
+    if ($warn && $warnText) {
+      if (!analyzeKey) {
+        $warnText.textContent =
+          "⚠ Alt+Q が他の拡張機能（旧バージョン等）と競合し未割当です。重複拡張を削除するかキーを設定してください。";
+        $warn.style.display = "block";
+      } else {
+        $warn.style.display = "none";
+      }
+    }
+  } catch (_) {}
+}
+
+const $openShortcuts = document.getElementById("open_shortcuts");
+if ($openShortcuts) {
+  $openShortcuts.addEventListener("click", () => {
+    chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
+    window.close();
+  });
+}
 $autoClear.addEventListener("change", () => {
   const ac = $autoClear.checked;
   $autoReanalyze.disabled = !ac;
@@ -379,4 +440,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 loadSavedCount();
+checkShortcuts();
 loadUrl().then(healthCheck);

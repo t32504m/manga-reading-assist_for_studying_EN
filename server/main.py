@@ -18,6 +18,8 @@
 #   /words:   region の crop を OCR
 
 import base64
+from collections import OrderedDict
+import hashlib
 import io
 import json
 import logging
@@ -98,6 +100,88 @@ _analyze_active: int = 0
 _analyze_idle = threading.Event()
 _analyze_idle.set()
 _first_analyze_seen = threading.Event()
+
+# OCR LRU キャッシュと /analyze 後のバックグラウンド先読み制御
+_OCR_CACHE_MAX = 160
+_ocr_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+_ocr_cache_lock = threading.Lock()
+_fg_ocr_lock = threading.Lock()
+_fg_ocr_active: int = 0
+_prefetch_lock = threading.Lock()
+_prefetch_gen: int = 0
+
+
+def _crop_cache_key(crop_b64: str, engine: str) -> tuple[str, str]:
+    digest = hashlib.sha1(crop_b64.encode("ascii", errors="ignore")).hexdigest()
+    return (digest, engine)
+
+
+def _run_ocr_cached(
+    crop_b64: str,
+    img: Image.Image | None = None,
+    *,
+    is_prefetch: bool = False,
+) -> tuple[str, str, bool]:
+    """切り抜き画像に対する OCR 結果を LRU キャッシュ経由で返す。"""
+    global _fg_ocr_active
+    eff = annotator.get_effective_ocr_engine()
+    key = _crop_cache_key(crop_b64, eff)
+    with _ocr_cache_lock:
+        if key in _ocr_cache:
+            _ocr_cache.move_to_end(key)
+            return _ocr_cache[key], eff, True
+
+    if not is_prefetch:
+        with _fg_ocr_lock:
+            _fg_ocr_active += 1
+    try:
+        target_img = img if img is not None else _decode_image(crop_b64)
+        raw_text = annotator.ocr(target_img, engine=eff)
+    finally:
+        if not is_prefetch:
+            with _fg_ocr_lock:
+                _fg_ocr_active = max(0, _fg_ocr_active - 1)
+
+    with _ocr_cache_lock:
+        _ocr_cache[key] = raw_text
+        _ocr_cache.move_to_end(key)
+        while len(_ocr_cache) > _OCR_CACHE_MAX:
+            _ocr_cache.popitem(last=False)
+    return raw_text, eff, False
+
+
+def _start_ocr_prefetch(crops: list[str]) -> None:
+    """/analyze 完了後、空き時間を使って読み順先頭からバックグラウンド先読みする。"""
+    global _prefetch_gen
+    valid = [c for c in crops[:20] if c]
+    if not valid:
+        return
+    with _prefetch_lock:
+        _prefetch_gen += 1
+        gen = _prefetch_gen
+
+    def _worker() -> None:
+        if not _ocr_ready_event.wait(timeout=45.0):
+            return
+        st = _get_startup_snapshot()
+        if st.get("state") == "error" or st.get("error"):
+            return
+        for crop_b64 in valid:
+            while True:
+                with _prefetch_lock:
+                    if gen != _prefetch_gen:
+                        return
+                with _fg_ocr_lock:
+                    busy = _fg_ocr_active > 0
+                if not busy:
+                    break
+                time.sleep(0.05)
+            try:
+                _run_ocr_cached(crop_b64, is_prefetch=True)
+            except Exception:
+                pass
+
+    threading.Thread(target=_worker, daemon=True, name="ocr-prefetch").start()
 
 
 class _QuietHealthAccessFilter(logging.Filter):
@@ -374,6 +458,7 @@ def health():
     st = _get_startup_snapshot()
     db = dictionary.get_dict()
     dict_info = db.stats() if st["ocr_ready"] else {"available": db.available}
+    ocr_cfg = config_store.get_config().get("ocr_engine", "auto")
     return {
         "status": "ok",
         "state": st["state"],
@@ -382,6 +467,9 @@ def health():
         "ocr_ready": st["ocr_ready"],
         "model_loaded": st["detect_ready"],
         "detector_backend": detector.get_backend(),
+        "ocr_engine": ocr_cfg,
+        "effective_ocr_engine": annotator.get_effective_ocr_engine(ocr_cfg),
+        "cuda_available": annotator.has_cuda_gpu(),
         "pid": os.getpid(),
         "uptime_sec": round(time.monotonic() - st["started_at"], 1),
         "error": st["error"],
@@ -407,6 +495,7 @@ def get_logs(lines: int = 60):
 def _get_assets_status() -> dict:
     db = dictionary.get_dict()
     tr_st = translator.get_status(probe=False)
+    ocr_cfg = config_store.get_config().get("ocr_engine", "auto")
     return {
         "dict_ready": bool(db.available),
         "yolo_onnx_ready": bool(
@@ -414,6 +503,8 @@ def _get_assets_status() -> dict:
         ),
         "plamo_bin_ready": bool(tr_st.get("bin_available")),
         "plamo_model_ready": bool(tr_st.get("model_available")),
+        "cuda_available": annotator.has_cuda_gpu(),
+        "effective_ocr_engine": annotator.get_effective_ocr_engine(ocr_cfg),
     }
 
 
@@ -434,6 +525,8 @@ def update_config(req: ServerConfigRequest):
     patch: dict = {}
     if req.idle_timeout_min is not None:
         patch["idle_timeout_min"] = req.idle_timeout_min
+    if req.ocr_engine is not None:
+        patch["ocr_engine"] = req.ocr_engine
     clear_key = False
     if req.llm is not None:
         llm_data = req.llm.model_dump(exclude_none=True)
@@ -452,6 +545,7 @@ def update_config(req: ServerConfigRequest):
     pub = config_store.get_public_config(saved)
     print(
         f"[config] 設定更新: idle={_idle_timeout_min}m, "
+        f"ocr={pub.get('ocr_engine', 'auto')}, "
         f"llm={pub['llm']['provider']}, translator={pub['translator']['provider']}"
     )
     return {"ok": True, "idle_timeout_min": _idle_timeout_min, "config": pub}
@@ -554,6 +648,9 @@ def analyze(req: AnalyzeRequest):
             if req.include_crops:
                 r["crop"] = _b64png(_crop_box(img, r))
 
+        if req.include_crops and regions:
+            _start_ocr_prefetch([r["crop"] for r in regions if r.get("crop")])
+
         return {"width": width, "height": height, "mode": req.mode, "regions": regions}
     finally:
         with _analyze_lock:
@@ -569,9 +666,10 @@ def analyze(req: AnalyzeRequest):
 @app.post("/words")
 def words(req: WordsRequest):
     """テキスト領域の切り抜きを受け取り、OCRテキスト・単語リスト・句動詞・保留を即座に返す(LLM不使用)。"""
+    global _fg_ocr_active
     _wait_ready_event(_ocr_ready_event, "OCR/辞書モデル")
-    img = _decode_image(req.crop)
     if req.rect:
+        img = _decode_image(req.crop)
         w, h = img.size
         rx = max(0.0, min(1.0, float(req.rect.get("x", 0.0))))
         ry = max(0.0, min(1.0, float(req.rect.get("y", 0.0))))
@@ -580,12 +678,25 @@ def words(req: WordsRequest):
         x1, y1 = int(rx * w), int(ry * h)
         x2, y2 = max(x1 + 1, int((rx + rw) * w)), max(y1 + 1, int((ry + rh) * h))
         img = img.crop((x1, y1, min(w, x2), min(h, y2)))
-    text = _clean_ocr_text(annotator.ocr(img))
+        eff = annotator.get_effective_ocr_engine()
+        with _fg_ocr_lock:
+            _fg_ocr_active += 1
+        try:
+            raw_text = annotator.ocr(img, engine=eff)
+        finally:
+            with _fg_ocr_lock:
+                _fg_ocr_active = max(0, _fg_ocr_active - 1)
+        cache_hit = False
+    else:
+        raw_text, eff, cache_hit = _run_ocr_cached(req.crop)
+    text = _clean_ocr_text(raw_text)
     text, ocr_repairs = annotator.repair_ocr_text(text)
     return {
         "region_id": req.region_id,
         "text": text,
         "ocr_repairs": ocr_repairs,
+        "ocr_engine": eff,
+        "ocr_cache_hit": cache_hit,
         **annotator.analyze_text(text, min_level=req.min_level, show_basic_grammar=req.show_basic_grammar),
     }
 

@@ -38,6 +38,12 @@ REQ_PATH = SERVER_DIR / "requirements.txt"
 
 PLAMO_REPO = "pfnet/plamo-3-translate-0.8b-GGUF"
 PLAMO_FILENAME = "plamo-3-translate-0.8b-Q4_K_M.gguf"
+RAPIDOCR_REPO = "SWHL/RapidOCR"
+RAPIDOCR_EN_DIR = MODELS_DIR / "rapidocr_en"
+RAPIDOCR_EN_FILES = (
+    ("PP-OCRv4/en_PP-OCRv3_det_infer.onnx", "en_PP-OCRv3_det_infer.onnx"),
+    ("PP-OCRv3/en_PP-OCRv3_rec_infer.onnx", "en_PP-OCRv3_rec_infer.onnx"),
+)
 LLAMA_BIN_EXE = BIN_LLAMA_DIR / ("llama-server.exe" if os.name == "nt" else "llama-server")
 DICT_SQLITE_PATH = DATA_DIR / "dict.sqlite"
 HOST_NAME = "com.manga_assistant.launcher"
@@ -57,6 +63,7 @@ REQUIRED_DISTS = [
     "wordfreq",
     "surya-ocr",
     "transformers",
+    "rapidocr-onnxruntime",
 ]
 
 
@@ -226,6 +233,35 @@ def step_surya_models(*, force: bool = False) -> None:
             print(f"[ok] {subdir} 配置完了: {dst}")
         if not (dst / "config.json").is_file():
             raise RuntimeError(f"Surya ローカルモデル配置に失敗しました: {dst / 'config.json'}")
+
+
+def step_rapidocr_models(*, force: bool = False) -> None:
+    targets = [(hf_path, RAPIDOCR_EN_DIR / local_name) for hf_path, local_name in RAPIDOCR_EN_FILES]
+    if not force and all(dst.is_file() and dst.stat().st_size > 100 * 1024 for _, dst in targets):
+        print("[skip] RapidOCR 英語モデル導入済 (server/models/rapidocr_en)")
+        return
+
+    from huggingface_hub import hf_hub_download
+
+    RAPIDOCR_EN_DIR.mkdir(parents=True, exist_ok=True)
+    for hf_path, dst in targets:
+        if not force and dst.is_file() and dst.stat().st_size > 100 * 1024:
+            print(f"[skip] {dst.name} 配置済")
+            continue
+        print(f"[download] {RAPIDOCR_REPO} / {hf_path} -> {dst} ...")
+        with tempfile.TemporaryDirectory(dir=str(_short_stage_root()), ignore_cleanup_errors=True) as tmp_dir:
+            downloaded = Path(
+                hf_hub_download(
+                    repo_id=RAPIDOCR_REPO,
+                    filename=hf_path,
+                    local_dir=tmp_dir,
+                    force_download=force,
+                )
+            )
+            if dst.exists():
+                dst.unlink()
+            shutil.move(str(downloaded), str(dst))
+        print(f"[ok] {dst.name} 配置完了")
 
 
 def _pick_llama_release_asset(releases: list[dict], *, force_cpu: bool) -> tuple[str, str, str]:
@@ -472,6 +508,13 @@ def run_diagnostics() -> int:
         else:
             rows.append(("MISSING", "Surya OCR ローカルモデル", "未配置 (setup.bat で自動取得)"))
 
+    r_ok = all((RAPIDOCR_EN_DIR / local_name).is_file() for _, local_name in RAPIDOCR_EN_FILES)
+    rows.append((
+        "OK" if r_ok else "WARN",
+        "RapidOCR 英語モデル",
+        "server/models/rapidocr_en (CPU高速)" if r_ok else "未配置 (setup.bat で自動取得)",
+    ))
+
     d_ok = DICT_SQLITE_PATH.exists() and DICT_SQLITE_PATH.stat().st_size > 1024 * 1024
     rows.append((
         "OK" if d_ok else "MISSING",
@@ -528,6 +571,7 @@ def main() -> int:
     step_requirements(force=args.force)
     step_yolo_onnx(force=args.force)
     step_surya_models(force=args.force)
+    step_rapidocr_models(force=args.force)
     if not args.skip_plamo:
         step_llama_bin(force_cpu=args.cpu, force=args.force)
         step_plamo_model(force=args.force)

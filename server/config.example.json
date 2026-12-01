@@ -1,5 +1,6 @@
 {
   "idle_timeout_min": 10,
+  "ocr_engine": "auto",
   "llm": {
     "provider": "ollama",
     "ollama_url": "http://127.0.0.1:11434",

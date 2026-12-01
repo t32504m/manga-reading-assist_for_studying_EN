@@ -20,9 +20,11 @@ CONFIG_PATH = SERVER_DIR / "config.json"
 
 VALID_LLM_PROVIDERS = ("ollama", "openai_compat", "disabled")
 VALID_TRANSLATOR_PROVIDERS = ("plamo_local", "ollama", "openai_compat")
+VALID_OCR_ENGINES = ("auto", "rapidocr", "surya")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "idle_timeout_min": 10,
+    "ocr_engine": "auto",
     "llm": {
         "provider": "ollama",
         "ollama_url": "http://127.0.0.1:11434",
@@ -73,6 +75,12 @@ def _build_env_defaults() -> dict[str, Any]:
             cfg["idle_timeout_min"] = max(0, min(int(raw_idle.strip()), 1440))
         except ValueError:
             pass
+
+    raw_ocr = os.environ.get("MRA_OCR_ENGINE")
+    if raw_ocr is not None:
+        eng = raw_ocr.strip().lower()
+        if eng in VALID_OCR_ENGINES:
+            cfg["ocr_engine"] = eng
 
     llm = cfg["llm"]
     if os.environ.get("OLLAMA_URL"):
@@ -126,6 +134,12 @@ def _merge_and_validate(base: dict[str, Any], raw: dict[str, Any]) -> dict[str, 
             cfg["idle_timeout_min"] = max(0, min(int(raw["idle_timeout_min"]), 1440))
         except (TypeError, ValueError) as e:
             raise ValueError(f"不正な idle_timeout_min: {raw['idle_timeout_min']}") from e
+
+    if "ocr_engine" in raw and raw["ocr_engine"] is not None:
+        eng = str(raw["ocr_engine"]).strip().lower()
+        if eng not in VALID_OCR_ENGINES:
+            raise ValueError(f"不正な ocr_engine: {eng} (許可値: {VALID_OCR_ENGINES})")
+        cfg["ocr_engine"] = eng
 
     raw_llm = raw.get("llm")
     if isinstance(raw_llm, dict):

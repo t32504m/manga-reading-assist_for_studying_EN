@@ -9,6 +9,7 @@
 | **llama.cpp (`llama-server`)** | `ggml-org/llama.cpp` | **MIT License** | `setup.bat` により GitHub Releases から公式ビルドを取得し、実行最小ファイルのみ展開。 |
 | **YOLOv8 Speech Bubble / Comic Text Detector** | `kitsumed/yolov8m_seg-speech-bubble`, `ogkalu/comic-text-segmenter-yolov8m`, `ultralytics` | **AGPL-3.0** (`ultralytics`) / 各モデル配布元条件 | `setup.bat` により Hugging Face から取得し ONNX へ変換。`ultralytics` ライブラリは AGPL-3.0 の対象。 |
 | **Surya OCR (0.10.0)** | VikParuchuri (`surya-ocr`) | **GPL-3.0** (コード) / **Modified AI Pubs Open Rail-M** (重み・個人/研究用途制限あり) | 初回起動・解析時に Hugging Face (`vikp/surya_det3`, `vikp/surya_rec2`) から自動取得。 |
+| **RapidOCR (`rapidocr_onnxruntime`)** | `RapidAI/RapidOCR` | **Apache-2.0 License** | `setup.bat` (`requirements.txt`) で取得。PP-OCRv4 ONNX モデルを同梱し、GPU なし CPU 環境での高速 OCR に使用。 |
 | **Wiktionary (kaikki.org)** | `kaikki.org` / Wiktionary Contributors | **CC BY-SA 4.0** / **GFDL** | `setup.bat` 内辞書ビルダーが自動取得して `server/data/dict.sqlite` へ統合。 |
 | **JMdict (`jmdict-simplified`)** | Electronic Dictionary Research and Development Group / `scriptin/jmdict-simplified` | **CC BY-SA 4.0** | 同上（ビルド時に `server/data/dict.sqlite` へ統合）。 |
 | **CEFR-J Wordlist / Octanove Profile** | `openlanguageprofiles/olp-en-cefrj` (東京外国語大学 投野研究室 / Octanove) | **CC BY-SA 4.0** | 同上（語彙レベル判定に使用）。 |

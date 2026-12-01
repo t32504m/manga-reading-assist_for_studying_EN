@@ -92,6 +92,7 @@ const els = {
   trOpenaiModel: document.getElementById("tr_openai_model"),
 
   idleTimeout: document.getElementById("idle_timeout"),
+  ocrEngine: document.getElementById("ocr_engine"),
   minLevel: document.getElementById("min_level"),
   showBasicGrammar: document.getElementById("show_basic_grammar"),
   autoClear: document.getElementById("auto_clear"),
@@ -238,6 +239,15 @@ function renderAssetBadges(assets, isOnline) {
     }
     els.assetBadges.appendChild(span);
   }
+  if (isOnline && assets?.effective_ocr_engine) {
+    const span = document.createElement("span");
+    span.className = "badge ok";
+    const ocrText = assets.effective_ocr_engine === "rapidocr"
+      ? "OCR: RapidOCR (CPU高速)"
+      : `OCR: Surya (${assets.cuda_available ? "GPU" : "CPU"})`;
+    span.textContent = ocrText;
+    els.assetBadges.appendChild(span);
+  }
 
   if (isOnline && assets && (!assets.plamo_bin_ready || !assets.plamo_model_ready)) {
     els.trPlamoNotice.innerHTML =
@@ -272,6 +282,9 @@ function applyServerConfig(cfg) {
     if ([...els.idleTimeout.options].some((o) => o.value === val)) {
       els.idleTimeout.value = val;
     }
+  }
+  if (cfg.ocr_engine && els.ocrEngine) {
+    els.ocrEngine.value = cfg.ocr_engine;
   }
 
   const llm = cfg.llm || {};
@@ -466,6 +479,7 @@ async function loadInitialState() {
   const st = await chrome.storage.sync.get([
     "backendUrl",
     "idleTimeoutMin",
+    "ocrEngine",
     "minLevel",
     "showBasicGrammar",
     "autoClearOnPageTurn",
@@ -476,11 +490,15 @@ async function loadInitialState() {
   if (st.idleTimeoutMin !== undefined) {
     els.idleTimeout.value = String(st.idleTimeoutMin);
   }
+  if (els.ocrEngine) {
+    els.ocrEngine.value = st.ocrEngine || "auto";
+  }
   els.minLevel.value = st.minLevel || "B1";
   els.showBasicGrammar.checked = !!st.showBasicGrammar;
   const ac = st.autoClearOnPageTurn !== undefined ? !!st.autoClearOnPageTurn : true;
+  const ar = st.autoReanalyzeOnPageTurn !== undefined ? !!st.autoReanalyzeOnPageTurn : true;
   els.autoClear.checked = ac;
-  els.autoReanalyze.checked = !!st.autoReanalyzeOnPageTurn;
+  els.autoReanalyze.checked = ac && ar;
   if (els.overlayTheme) {
     els.overlayTheme.value = st.overlayBoxTheme || "orange";
     renderOverlayThemePreview(els.overlayTheme.value);
@@ -501,9 +519,11 @@ async function saveAllSettings() {
   els.btnSave.disabled = true;
   setSaveStatus("設定を保存中...");
 
+  const ocrVal = els.ocrEngine ? (els.ocrEngine.value || "auto") : "auto";
   await chrome.storage.sync.set({
     backendUrl: backend,
     idleTimeoutMin: idleVal,
+    ocrEngine: ocrVal,
     minLevel: els.minLevel.value || "B1",
     showBasicGrammar: els.showBasicGrammar.checked,
     autoClearOnPageTurn: ac,
@@ -522,6 +542,7 @@ async function saveAllSettings() {
   const typedKey = els.openaiApiKey.value.trim();
   const payload = {
     idle_timeout_min: idleVal,
+    ocr_engine: ocrVal,
     llm: {
       provider: els.llmProvider.value,
       ollama_url: normalizeUrl(els.ollamaUrl.value, "http://127.0.0.1:11434"),
@@ -733,10 +754,11 @@ els.btnResetDefaults.addEventListener("click", () => {
   els.trOpenaiModel.value = "";
 
   els.idleTimeout.value = "10";
+  if (els.ocrEngine) els.ocrEngine.value = "auto";
   els.minLevel.value = "B1";
   els.showBasicGrammar.checked = false;
   els.autoClear.checked = true;
-  els.autoReanalyze.checked = false;
+  els.autoReanalyze.checked = true;
   if (els.overlayTheme) {
     els.overlayTheme.value = "orange";
     renderOverlayThemePreview("orange");

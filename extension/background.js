@@ -12,6 +12,15 @@ const STARTUP_TIMEOUT_MS = 90000;
 let activeStartup = null;
 const analyzingTabs = new Set();
 const activeAskControllers = new Map();
+const activeSessionTabs = new Set();
+const mpaReanalyzeTimers = new Map();
+const lastHotkeyAt = new Map();
+const HOTKEY_CODE_MAP = {
+  KeyQ: "analyze-page",
+  KeyW: "clear-overlay",
+  KeyD: "toggle-mode",
+  KeyS: "select-region",
+};
 
 async function getBackendUrl() {
   const { backendUrl } = await chrome.storage.sync.get("backendUrl");
@@ -380,9 +389,22 @@ function _startBackgroundMonitor(backend, host, port, idleTimeoutMin, needNative
   return state;
 }
 
+async function syncOcrEngineSetting(backend, health) {
+  try {
+    const { ocrEngine } = await chrome.storage.sync.get("ocrEngine");
+    if (!ocrEngine || !health || health.ocr_engine === ocrEngine) return;
+    await fetch(`${backend}/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ocr_engine: ocrEngine }),
+    });
+  } catch (_) {}
+}
+
 async function ensureBackendRunning(tabId, backend, { requireOcr = false } = {}) {
   const h = await checkHealth(backend, 900);
   if (_isStageReady(h, requireOcr)) {
+    syncOcrEngineSetting(backend, h);
     if (h?.ocr_ready) {
       await clearStartupSession();
     }
@@ -411,7 +433,11 @@ async function ensureBackendRunning(tabId, backend, { requireOcr = false } = {})
   const { idleTimeoutMin } = await chrome.storage.sync.get("idleTimeoutMin");
   const idle = idleTimeoutMin !== undefined ? Number(idleTimeoutMin) : 10;
   const state = _startBackgroundMonitor(backend, host, port, idle, !h, tabId, requireOcr);
-  return await (requireOcr ? state.ocrPromise : state.detectPromise);
+  const res = await (requireOcr ? state.ocrPromise : state.detectPromise);
+  if (res?.ok && res?.health) {
+    syncOcrEngineSetting(backend, res.health);
+  }
+  return res;
 }
 
 async function stopServer() {
@@ -503,9 +529,15 @@ async function analyze(tab) {
   if (!/^https?:/.test(tab.url || "")) return;
   if (analyzingTabs.has(tab.id)) return;
   analyzingTabs.add(tab.id);
+  activeSessionTabs.add(tab.id);
 
   try {
-    await ensureContentScript(tab.id);
+    try {
+      await ensureContentScript(tab.id);
+    } catch (injectErr) {
+      activeSessionTabs.delete(tab.id);
+      throw injectErr;
+    }
 
     const backend = await getBackendUrl();
     const ready = await ensureBackendRunning(tab.id, backend, { requireOcr: false });
@@ -514,8 +546,8 @@ async function analyze(tab) {
       return;
     }
 
-    // 前回のオーバーレイ・ポップアップ・トーストを消してからキャプチャ
-    await sendToTab(tab.id, { type: "MRA_CLEAR", silent: true });
+    // 前回のオーバーレイ・ポップアップ・トーストを消してからキャプチャ (連続セッションは維持)
+    await sendToTab(tab.id, { type: "MRA_CLEAR", silent: true, keepSession: true });
     await sleep(120);
 
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
@@ -704,10 +736,11 @@ async function analyzeSelectedRect(tab, payload) {
 
 async function clearOverlay(tab) {
   if (!tab || !tab.id) return;
+  activeSessionTabs.delete(tab.id);
   if (!/^https?:/.test(tab.url || "")) return;
   try {
     await ensureContentScript(tab.id);
-    await sendToTab(tab.id, { type: "MRA_CLEAR" });
+    await sendToTab(tab.id, { type: "MRA_CLEAR", keepSession: false });
   } catch (e) {
     console.warn(e);
   }
@@ -1287,13 +1320,57 @@ if (chrome.contextMenus?.onClicked) {
   });
 }
 
-chrome.commands.onCommand.addListener((command, tab) => {
+function runCommandDedup(command, tab) {
+  const key = `${tab?.id || "global"}:${command}`;
+  const now = Date.now();
+  const prev = lastHotkeyAt.get(key) || 0;
+  if (now - prev < 350) return;
+  lastHotkeyAt.set(key, now);
+
   if (command === "analyze-page") analyze(tab);
-  if (command === "clear-overlay") clearOverlay(tab);
-  if (command === "toggle-mode") toggleMode(tab);
-  if (command === "select-region") startSelectRegion(tab);
-  if (command === "analyze-selection") analyzeSelectionOnTab(tab, "");
-  if (command === "save-selection") saveSelectionServerless(tab, "");
+  else if (command === "clear-overlay") clearOverlay(tab);
+  else if (command === "toggle-mode") toggleMode(tab);
+  else if (command === "select-region") startSelectRegion(tab);
+  else if (command === "analyze-selection") analyzeSelectionOnTab(tab, "");
+  else if (command === "save-selection") saveSelectionServerless(tab, "");
+}
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  runCommandDedup(command, tab);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  activeSessionTabs.delete(tabId);
+  const t = mpaReanalyzeTimers.get(tabId);
+  if (t) {
+    clearTimeout(t);
+    mpaReanalyzeTimers.delete(tabId);
+  }
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== "complete") return;
+  if (!activeSessionTabs.has(tabId)) return;
+  if (!tab || !/^https?:/.test(tab.url || "")) {
+    activeSessionTabs.delete(tabId);
+    return;
+  }
+  const prevTimer = mpaReanalyzeTimers.get(tabId);
+  if (prevTimer) clearTimeout(prevTimer);
+  const timer = setTimeout(async () => {
+    mpaReanalyzeTimers.delete(tabId);
+    if (!activeSessionTabs.has(tabId)) return;
+    try {
+      const st = await chrome.storage.sync.get(["autoClearOnPageTurn", "autoReanalyzeOnPageTurn"]);
+      const ac = st.autoClearOnPageTurn !== undefined ? !!st.autoClearOnPageTurn : true;
+      const ar = st.autoReanalyzeOnPageTurn !== undefined ? !!st.autoReanalyzeOnPageTurn : true;
+      if (!ac || !ar) return;
+      const freshTab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!freshTab || !/^https?:/.test(freshTab.url || "")) return;
+      await analyze(freshTab);
+    } catch (_) {}
+  }, 500);
+  mpaReanalyzeTimers.set(tabId, timer);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1321,6 +1398,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     if (msg.type === "MRA_AUTO_REANALYZE" && sender.tab) {
       analyze(sender.tab);
+      sendResponse(true);
+      return;
+    }
+    if (msg.type === "MRA_PAGE_HOTKEY" && sender.tab) {
+      const cmd = HOTKEY_CODE_MAP[msg.code];
+      if (cmd) runCommandDedup(cmd, sender.tab);
+      sendResponse(true);
+      return;
+    }
+    if (msg.type === "MRA_SESSION_ENDED" && sender.tab) {
+      activeSessionTabs.delete(sender.tab.id);
       sendResponse(true);
       return;
     }

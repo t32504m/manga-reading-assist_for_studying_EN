@@ -154,7 +154,11 @@ server\venv\Scripts\python.exe scripts\build_release.py
 
 ## トラブルシューティング
 
-- **`Alt+Q` で自動起動しない**: `install_autostart.bat` 実行後に `chrome://extensions` で拡張機能を再読み込みしたか確認してください。手動確認は `start_server.bat` で起動できます。
+- **`Alt+Q` で自動起動・解析しない**:
+  - `install_autostart.bat` 実行後に拡張機能一覧ページ（Chrome: `chrome://extensions` / Vivaldi: `vivaldi://extensions`）で拡張機能を再読み込みしたか確認してください。手動確認は `start_server.bat` で起動できます。
+  - 過去に別フォルダから読み込んだ同名の旧バージョンや他拡張機能が `Alt+Q` を占有しているとショートカットが空欄になります。`chrome://extensions/shortcuts`（または Vivaldi の拡張機能ショートカット設定）でキー割当を確認し、重複する旧拡張機能を削除してください（ポップアップ内でも未割当警告を表示します）。
+- **GPU なし PC で OCR が遅い場合**:
+  - 既定設定（OCR エンジン `自動`）では、NVIDIA GPU がない PC では超高速な **RapidOCR (ONNX)** を自動選択し、検出後の待ち時間にバックグラウンド先読みキャッシュも行います。ポップアップまたは `⚙ 設定` から `RapidOCR` / `Surya OCR` をいつでも切り替えられます。
 - **環境の状態を詳しく確認したい**: `setup.bat --check` で Python・PyTorch・ONNX・辞書・PLaMo・Ollama・Native Messaging の状態を一括表示できます。
 - **OCR が装飾文字で崩れる**: ポップアップ内の **「🤖 VLM」** ボタン（視覚対応 LLM 使用）または **「✎ 編集」** でその場で修正・再解析できます。
 

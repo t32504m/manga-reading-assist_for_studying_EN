@@ -368,6 +368,26 @@
       </div>`;
   }
 
+  function renderVerbFormsHtml(vf) {
+    if (!vf || !vf.past) return "";
+    const word = (txt) => {
+      const speakText = String(txt).split("/")[0].trim();
+      return `<span class="vf-word" data-speak="${escapeHtml(speakText)}" title="クリックで発音">${escapeHtml(txt)}</span>`;
+    };
+    const sep = `<span class="vf-sep">·</span>`;
+    const lbl = (t) => `<span class="vf-lbl">${t}</span>`;
+    const parts = [];
+    if (vf.past === vf.past_participle) {
+      parts.push(`${lbl("過去/分")} ${word(vf.past)}`);
+    } else {
+      parts.push(`${lbl("過去")} ${word(vf.past)}`);
+      parts.push(`${lbl("過分")} ${word(vf.past_participle)}`);
+    }
+    if (vf.present_participle) parts.push(`${lbl("-ing")} ${word(vf.present_participle)}`);
+    if (vf.third_person) parts.push(`${lbl("三単")} ${word(vf.third_person)}`);
+    return `<span class="verb-forms-pill" title="動詞の活用形 (クリックで発音)">${parts.join(sep)}</span>`;
+  }
+
   function renderEntry(data) {
     currentEntry = data;
     currentSentenceState = null;
@@ -486,6 +506,7 @@
             <div class="entry-word-line">
               <span class="headword">${escapeHtml(data.word)}</span>
               ${cefr ? `<span class="cefr-badge cefr-${escapeHtml(cefr)}">${escapeHtml(cefr)}</span>` : ""}
+              ${renderVerbFormsHtml(data.verb_forms)}
             </div>
             <div class="pron-row">
               ${ipaPills.join("") || `<span style="font-size:11px;color:var(--dim)">発音記号: 収録なし</span>`}

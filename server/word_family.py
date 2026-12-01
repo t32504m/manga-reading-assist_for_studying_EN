@@ -721,6 +721,351 @@ def _suggest_for_missing_word(raw_word: str, db: DictionaryDB, limit: int = 8) -
     return ranked[:limit]
 
 
+# ============================================================
+# 動詞の活用形 (辞書ページ見出しのコンパクト表示用)
+# ============================================================
+
+# base past past_participle  (複数形は " / " 区切り)
+_IRREGULAR_VERB_TABLE = """
+arise arose arisen
+awake awoke awoken
+bear bore borne
+be was/were been
+beat beat beaten
+become became become
+beget begot begotten
+begin began begun
+behold beheld beheld
+bend bent bent
+bet bet bet
+bid bid bid
+bind bound bound
+bite bit bitten
+bleed bled bled
+blow blew blown
+break broke broken
+breed bred bred
+bring brought brought
+broadcast broadcast broadcast
+build built built
+burn burned/burnt burned/burnt
+burst burst burst
+buy bought bought
+cast cast cast
+catch caught caught
+choose chose chosen
+cling clung clung
+come came come
+cost cost cost
+creep crept crept
+cut cut cut
+deal dealt dealt
+dig dug dug
+do did done
+draw drew drawn
+dream dreamed/dreamt dreamed/dreamt
+drink drank drunk
+drive drove driven
+eat ate eaten
+fall fell fallen
+feed fed fed
+feel felt felt
+fight fought fought
+find found found
+flee fled fled
+fling flung flung
+fly flew flown
+forbid forbade forbidden
+forget forgot forgotten
+forgive forgave forgiven
+forgo forwent forgone
+forsake forsook forsaken
+freeze froze frozen
+get got got/gotten
+give gave given
+go went gone
+grind ground ground
+grow grew grown
+hang hung hung
+have had had
+hear heard heard
+hide hid hidden
+hit hit hit
+hold held held
+hurt hurt hurt
+inlay inlaid inlaid
+input input input
+keep kept kept
+kneel knelt/kneeled knelt/kneeled
+know knew known
+lay laid laid
+lead led led
+learn learned/learnt learned/learnt
+leave left left
+lend lent lent
+let let let
+lie lay/lied lain/lied
+light lit/lighted lit/lighted
+lose lost lost
+make made made
+mean meant meant
+meet met met
+mislay mislaid mislaid
+outlay outlaid outlaid
+overlay overlaid overlaid
+pay paid paid
+proofread proofread proofread
+prove proved proven
+put put put
+quit quit quit
+read read read
+rid rid rid
+ride rode ridden
+ring rang rung
+rise rose risen
+run ran run
+say said said
+see saw seen
+seek sought sought
+sell sold sold
+send sent sent
+set set set
+sew sewed sewn
+shake shook shaken
+shear sheared shorn
+shed shed shed
+shine shone shone
+shoot shot shot
+show showed shown
+shrink shrank shrunk
+shut shut shut
+sing sang sung
+sink sank sunk
+sit sat sat
+slay slew slain
+sleep slept slept
+slide slid slid
+slit slit slit
+smell smelled/smelt smelled/smelt
+sow sowed sown
+speak spoke spoken
+speed sped sped
+spell spelled/spelt spelled/spelt
+spend spent spent
+spill spilled/spilt spilled/spilt
+spin spun spun
+spit spat spat
+split split split
+spread spread spread
+spring sprang sprung
+stand stood stood
+steal stole stolen
+stick stuck stuck
+sting stung stung
+stink stank stunk
+stride strode stridden
+strike struck struck
+string strung strung
+strive strove striven
+swear swore sworn
+sweep swept swept
+swell swelled swollen
+swim swam swum
+swing swung swung
+take took taken
+teach taught taught
+tear tore torn
+tell told told
+think thought thought
+throw threw thrown
+thrust thrust thrust
+tread trod trodden
+typecast typecast typecast
+underlay underlaid underlaid
+wake woke woken
+wear wore worn
+weave wove woven
+weep wept wept
+win won won
+wind wound wound
+wring wrung wrung
+write wrote written
+babysit babysat babysat
+""".strip()
+
+_IRREGULAR_VERBS: dict[str, tuple[str, str]] = {}
+for _ln in _IRREGULAR_VERB_TABLE.splitlines():
+    _parts = _ln.split()
+    if len(_parts) == 3:
+        _IRREGULAR_VERBS[_parts[0]] = (
+            _parts[1].replace("/", " / "),
+            _parts[2].replace("/", " / "),
+        )
+
+# 派生不規則動詞を解決する安全な接頭辞 (lay / lie は relay 等の誤適用を避けるため除外)
+_VERB_PREFIXES = (
+    "counter", "inter", "under", "over", "fore", "with", "down", "mis", "out", "off", "up", "un", "re",
+)
+_PREFIX_REST_BLOCKLIST = frozenset({"lay", "lie", "bid", "light", "ring", "wind", "bear", "mean", "hang", "string", "deal"})
+
+# 強制的に子音重ねする特殊綴り (qu + 母音 + 子音 等)
+_FORCE_DOUBLE_VERBS = frozenset({"quiz", "equip", "squat", "acquit", "outfit", "refit"})
+
+_INFLECTION_ONLY_PREFIXES = (
+    "simple past of ",
+    "past participle of ",
+    "present participle of ",
+    "third-person singular ",
+    "past tense of ",
+    "inflection of ",
+    "alternative form of ",
+    "alternative spelling of ",
+    "obsolete form of ",
+    "misspelling of ",
+    "eye dialect of ",
+    "nonstandard form of ",
+    "plural of ",
+)
+
+
+def _is_vowel_char(ch: str) -> bool:
+    return ch in "aeiou"
+
+
+def _resolve_irregular(word: str, db: DictionaryDB) -> tuple[str, str] | None:
+    """基本形から (過去形, 過去分詞) を返す。不規則でなければ None。"""
+    hit = _IRREGULAR_VERBS.get(word)
+    if hit:
+        return hit
+    for pref in _VERB_PREFIXES:
+        if not word.startswith(pref) or len(word) <= len(pref) + 1:
+            continue
+        rest = word[len(pref):]
+        if rest in _PREFIX_REST_BLOCKLIST:
+            continue
+        base_hit = _IRREGULAR_VERBS.get(rest)
+        if not base_hit:
+            continue
+        # 実在する派生動詞か (辞書に見出しがある) を確認
+        if not db.word_exists_any(word):
+            continue
+        past, pp = base_hit
+
+        def _prefix_forms(s: str) -> str:
+            return " / ".join(pref + x.strip() for x in s.split("/"))
+
+        return _prefix_forms(past), _prefix_forms(pp)
+    return None
+
+
+def _should_double_final(word: str) -> bool:
+    """-ed / -ing 付加時に語末子音を重ねるか判定する。"""
+    if word in _FORCE_DOUBLE_VERBS:
+        return True
+    if len(word) < 3:
+        return False
+    if not (
+        word[-1] not in "aeiouwxy"
+        and word[-1].isalpha()
+        and _is_vowel_char(word[-2])
+        and not _is_vowel_char(word[-3])
+    ):
+        return False
+    groups = re.findall(r"[aeiou]+", word[1:] if word.startswith("y") else word)
+    if len(groups) <= 1:
+        return True
+    doubled = word + word[-1]
+    plain = word
+    return (
+        _en_freq(doubled + "ed") > _en_freq(plain + "ed") + 0.3
+        or _en_freq(doubled + "ing") > _en_freq(plain + "ing") + 0.3
+    )
+
+
+def _regular_verb_forms(word: str) -> dict[str, str]:
+    double = _should_double_final(word)
+    stem_for_suffix = word + word[-1] if double else word
+
+    # 三人称単数現在
+    if len(word) >= 2 and word[-1] == "y" and not _is_vowel_char(word[-2]):
+        third = word[:-1] + "ies"
+    elif word.endswith(("s", "x", "z", "ch", "sh")):
+        third = word + "es"
+    elif len(word) >= 2 and word[-1] == "o" and not _is_vowel_char(word[-2]):
+        third = word + "es"
+    else:
+        third = word + "s"
+
+    # 現在分詞
+    if word.endswith("ie"):
+        ing = word[:-2] + "ying"
+    elif word.endswith(("ee", "ye", "oe")) or len(word) <= 2:
+        ing = word + "ing"
+    elif word.endswith("e"):
+        ing = word[:-1] + "ing"
+    elif word.endswith("ic"):
+        ing = word + "king"
+    else:
+        ing = stem_for_suffix + "ing"
+
+    # 過去形・過去分詞
+    if word.endswith("e"):
+        past = word + "d"
+    elif len(word) >= 2 and word[-1] == "y" and not _is_vowel_char(word[-2]):
+        past = word[:-1] + "ied"
+    elif word.endswith("ic"):
+        past = word + "ked"
+    else:
+        past = stem_for_suffix + "ed"
+
+    return {"third_person": third, "present_participle": ing, "past": past, "past_participle": past}
+
+
+def _is_inflected_verb_only(verb_senses: list[dict[str, Any]]) -> bool:
+    """VERB の定義がすべて「〜の過去形」等の屈折形説明のみかを判定する。"""
+    if not verb_senses:
+        return True
+    for s in verb_senses:
+        en = str(s.get("en") or "").strip().lower()
+        if not en.startswith(_INFLECTION_ONLY_PREFIXES):
+            return False
+    return True
+
+
+def get_verb_forms(word: str, meanings_by_pos: dict[str, Any], db: DictionaryDB) -> dict[str, str] | None:
+    """動詞見出し語の活用形 (三単現・過去・過去分詞・現在分詞) を返す。動詞でなければ None。"""
+    w = (word or "").strip().lower()
+    if not re.fullmatch(r"[a-z]{2,}", w):
+        return None
+    verb_senses = (meanings_by_pos or {}).get("VERB") or []
+    if not verb_senses or _is_inflected_verb_only(verb_senses):
+        return None
+
+    irregular = _resolve_irregular(w, db)
+    forms = _regular_verb_forms(w)
+    if irregular:
+        forms["past"], forms["past_participle"] = irregular
+    else:
+        # 規則動詞扱いの場合、実際に動詞として使われる語か頻度で確認する
+        # (apple / happy のように稀な動詞用法しか持たない名詞・形容詞には表示しない)
+        if _en_freq(forms["past"]) < 1.8 and _en_freq(forms["present_participle"]) < 2.2:
+            return None
+
+    # 特殊動詞の三人称・現在分詞
+    if w == "be":
+        forms.update({"third_person": "is", "present_participle": "being"})
+    elif w == "have":
+        forms.update({"third_person": "has", "present_participle": "having"})
+    elif w.endswith("go") and (w == "go" or irregular):
+        forms["third_person"] = w + "es"
+    elif w.endswith("do") and (w == "do" or irregular):
+        forms["third_person"] = w + "es"
+    elif w == "lie":
+        forms["present_participle"] = "lying"
+
+    return {"base": w, **forms}
+
+
 def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[str, Any]:
     """
     単体辞書ページ (`dict.html`) 向けの完全な辞書レスポンスを組み立てる。
@@ -777,6 +1122,7 @@ def get_dictionary_entry(raw_word: str, db: DictionaryDB | None = None) -> dict[
         "pronunciation": pron,
         "summary_ja": summary_ja,
         "meanings_by_pos": meanings_by_pos,
+        "verb_forms": get_verb_forms(word, meanings_by_pos, db),
         "family": family,
         "phrases": phrases,
     }

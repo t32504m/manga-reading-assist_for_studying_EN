@@ -45,8 +45,9 @@
   let savedIdSet = new Set();       // 保存済みアイテムの id 集合 (★ハイライト用)
   let knownWordSet = new Set();     // 既知登録済み lemma 集合 (メイン単語欄から非表示)
   let autoClearOnPageTurn = true;   // ページめくり時に古い枠を自動消去
-  let autoReanalyzeOnPageTurn = false;
-  let urlWatchTimer = null;         // オーバーレイ表示中のみ動く軽量URL監視
+  let autoReanalyzeOnPageTurn = true;
+  let sessionActive = false;        // このタブで連続解析セッションが有効か
+  let urlWatchTimer = null;         // アクティブセッション中のみ動く軽量URL監視
   let lastOverlayUrl = "";
   let reanalyzeTimer = null;
   let selectOverlayEl = null;       // Alt+S ドラッグ矩形選択用オーバーレイ
@@ -367,9 +368,9 @@
   function startUrlWatcher() {
     stopUrlWatcher();
     lastOverlayUrl = location.href;
-    // オーバーレイ表示中のみ 600ms 間隔で URL 変化 (SPA ページめくり) を監視
+    // セッション有効中のみ 600ms 間隔で URL 変化 (SPA ページめくり) を監視
     urlWatchTimer = setInterval(() => {
-      if (!overlayEl) {
+      if (!sessionActive) {
         stopUrlWatcher();
         return;
       }
@@ -380,26 +381,7 @@
     }, 600);
   }
 
-  function handlePageTurn(_reason) {
-    if (!overlayEl || !autoClearOnPageTurn) return;
-    clearAll();
-    if (autoReanalyzeOnPageTurn) {
-      clearTimeout(reanalyzeTimer);
-      reanalyzeTimer = setTimeout(() => {
-        chrome.runtime.sendMessage({ type: "MRA_AUTO_REANALYZE" });
-      }, 600);
-    }
-  }
-
-  function cancelSelectOverlay() {
-    if (selectOverlayEl) {
-      selectOverlayEl.remove();
-      selectOverlayEl = null;
-    }
-  }
-
-  function clearAll() {
-    stopUrlWatcher();
+  function clearOverlayVisuals() {
     cancelSelectOverlay();
     overlayEl?.remove(); overlayEl = null;
     debugEl?.remove(); debugEl = null;
@@ -411,6 +393,37 @@
     wordsCache.clear();
     translationCache.clear();
     closePopup();
+  }
+
+  function handlePageTurn(_reason) {
+    if (!sessionActive || !autoClearOnPageTurn) return;
+    clearOverlayVisuals();
+    if (autoReanalyzeOnPageTurn) {
+      clearTimeout(reanalyzeTimer);
+      reanalyzeTimer = setTimeout(() => {
+        if (!sessionActive) return;
+        chrome.runtime.sendMessage({ type: "MRA_AUTO_REANALYZE" }).catch(() => {});
+      }, 600);
+    } else {
+      sessionActive = false;
+      stopUrlWatcher();
+    }
+  }
+
+  function cancelSelectOverlay() {
+    if (selectOverlayEl) {
+      selectOverlayEl.remove();
+      selectOverlayEl = null;
+    }
+  }
+
+  function clearAll({ endSession = true } = {}) {
+    clearOverlayVisuals();
+    if (endSession) {
+      sessionActive = false;
+      stopUrlWatcher();
+      clearTimeout(reanalyzeTimer);
+    }
   }
 
   function stopActiveAsk({ notifyBackend = true, showStoppedMsg = true } = {}) {
@@ -566,7 +579,8 @@
   }
 
   function renderOverlay(result) {
-    clearAll();
+    clearAll({ endSession: false });
+    sessionActive = true;
     currentOverlayMode = result?.mode === "text" ? "text" : "bubble";
     const isTextMode = currentOverlayMode === "text";
 
@@ -1845,21 +1859,30 @@
   window.addEventListener("resize", markStale);
 
   // Escで選択オーバーレイ→ポップアップ→オーバーレイの順に閉じる
-  // オーバーレイ表示中のみ、ページめくりキー(←/→/PageUp/PageDown)で古い枠を自動消去
+  // capture フェーズで購読し、ビューアが stopPropagation() してもページめくりと Alt ショートカットを検知する
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (selectOverlayEl) cancelSelectOverlay();
       else if (popupEl) closePopup();
-      else if (overlayEl) clearAll();
+      else if (overlayEl || sessionActive) {
+        clearAll({ endSession: true });
+        chrome.runtime.sendMessage({ type: "MRA_SESSION_ENDED" }).catch(() => {});
+      }
       return;
     }
-    if (!overlayEl || !autoClearOnPageTurn) return;
     const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable;
+    if (!inInput && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.code === "KeyQ" || e.code === "KeyW" || e.code === "KeyD" || e.code === "KeyS") {
+        chrome.runtime.sendMessage({ type: "MRA_PAGE_HOTKEY", code: e.code }).catch(() => {});
+      }
+    }
+    if (!sessionActive || !autoClearOnPageTurn) return;
+    if (inInput) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "PageUp" || e.key === "PageDown") {
       handlePageTurn("key");
     }
-  });
+  }, { capture: true });
   window.addEventListener("popstate", () => handlePageTurn("popstate"));
   window.addEventListener("hashchange", () => handlePageTurn("hashchange"));
 
@@ -1979,7 +2002,7 @@
       case "MRA_TRANSLATION": renderTranslation(msg.data); break;
       case "MRA_ASK_RESULT": renderAskResult(msg.data); break;
       case "MRA_CLEAR":
-        clearAll();
+        clearAll({ endSession: !msg.keepSession });
         if (msg.silent) {
           if (toastEl) toastEl.style.opacity = "0";
         } else {

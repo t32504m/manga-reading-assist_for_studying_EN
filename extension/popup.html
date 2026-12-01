@@ -57,6 +57,11 @@
     <button id="clear" class="secondary" style="flex:0.65">消去 <span class="kbd">Alt+W</span></button>
   </div>
 
+  <div id="shortcut_warn" style="display:none;margin-bottom:8px;padding:7px 8px;border-radius:6px;background:rgba(232,118,45,0.14);border:1px solid rgba(232,118,45,0.5);font-size:11px;line-height:1.45;color:#ffd8b5">
+    <div id="shortcut_warn_text" style="margin-bottom:5px"></div>
+    <button id="open_shortcuts" type="button" class="mini" style="width:100%" title="Vivaldiの場合は vivaldi://extensions/shortcuts や旧版重複拡張も確認してください">ショートカット設定を開く (重複拡張を確認)</button>
+  </div>
+
   <div class="row">
     <button id="open_dict" class="secondary" title="英単語辞書・派生語ツリーを開く">📖 辞書・ツリー</button>
     <button id="open_saved" class="accent" title="保存した単語・フレーズ一覧を開く">★ 保存 (<span id="saved_count">0</span>)</button>
@@ -96,6 +101,15 @@
   </div>
 
   <div class="section">
+    <label for="ocr_engine">OCR エンジン</label>
+    <select id="ocr_engine">
+      <option value="auto">自動 (GPU=Surya / CPU=高速ONNX)</option>
+      <option value="rapidocr">高速 ONNX (RapidOCR・CPU向け)</option>
+      <option value="surya">高精度 Surya (GPU推奨・先読み対応)</option>
+    </select>
+  </div>
+
+  <div class="section">
     <label for="idle_timeout">サーバーのアイドル自動終了 (VRAM解放)</label>
     <select id="idle_timeout">
       <option value="5">5 分後に自動終了</option>
@@ -113,8 +127,8 @@
       ページめくり時に古い枠を自動消去 (Alt+W 不要)
     </label>
     <label class="check-label" style="margin-left:18px;font-size:11px;color:#9aa3b2">
-      <input type="checkbox" id="auto_reanalyze">
-      消去後 0.6 秒で自動再解析する (任意)
+      <input type="checkbox" id="auto_reanalyze" checked>
+      消去後 0.6 秒で自動再解析する
     </label>
   </div>
 

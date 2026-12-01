@@ -59,6 +59,7 @@ class AskCancelRequest(BaseModel):
 
 class ServerConfigRequest(BaseModel):
     idle_timeout_min: int | None = None   # 0 で自動終了無効
+    ocr_engine: str | None = None         # "auto" | "rapidocr" | "surya"
     llm: "LlmConfigPatch | None" = None
     translator: "TranslatorConfigPatch | None" = None
 

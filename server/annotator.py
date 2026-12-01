@@ -78,10 +78,42 @@ _trocr_processor = None  # TrOCR
 _trocr_model = None      # TrOCR
 _surya_det = None        # Surya 検出
 _surya_rec = None        # Surya 認識
+_rapid_reader = None     # RapidOCR (ONNX)
+_surya_lock = threading.RLock()
+_rapidocr_lock = threading.Lock()
+_cuda_available: bool | None = None
 _nlp = None
 _nlp_lock = threading.Lock()
 _ejdict: dict[str, str] | None = None
 _phrasal_dict: dict[str, str] | None = None
+
+
+def has_cuda_gpu() -> bool:
+    """CUDA GPU が利用可能かをキャッシュ付きで判定する。"""
+    global _cuda_available
+    if _cuda_available is None:
+        try:
+            import torch
+            _cuda_available = bool(torch.cuda.is_available())
+        except Exception:
+            _cuda_available = False
+    return _cuda_available
+
+
+def get_effective_ocr_engine(configured: str | None = None) -> str:
+    """設定値と CUDA GPU の有無から実効 OCR エンジン ('rapidocr' | 'surya') を返す。"""
+    if configured is None:
+        try:
+            import config_store
+            configured = config_store.get_config().get("ocr_engine", "auto")
+        except Exception:
+            configured = "auto"
+    mode = str(configured or "auto").strip().lower()
+    if mode == "rapidocr":
+        return "rapidocr"
+    if mode == "surya":
+        return "surya"
+    return "surya" if has_cuda_gpu() else "rapidocr"
 
 
 # ============================================================
@@ -157,50 +189,131 @@ def _resolve_surya_local_dirs() -> tuple[str | None, str | None, str]:
         return None, None, "hub"
 
 
+_RAPIDOCR_EN_REPO = "SWHL/RapidOCR"
+_RAPIDOCR_EN_DIR = MODELS_DIR / "rapidocr_en"
+_RAPIDOCR_EN_FILES = (
+    ("PP-OCRv4/en_PP-OCRv3_det_infer.onnx", "en_PP-OCRv3_det_infer.onnx"),
+    ("PP-OCRv3/en_PP-OCRv3_rec_infer.onnx", "en_PP-OCRv3_rec_infer.onnx"),
+)
+
+
+def _ensure_rapidocr_en_models() -> tuple[Path | None, Path | None]:
+    """英語専用 RapidOCR モデル (server/models/rapidocr_en) を解決し、未配置時は取得を試みる。"""
+    det_p = _RAPIDOCR_EN_DIR / _RAPIDOCR_EN_FILES[0][1]
+    rec_p = _RAPIDOCR_EN_DIR / _RAPIDOCR_EN_FILES[1][1]
+    if det_p.is_file() and rec_p.is_file():
+        return det_p, rec_p
+
+    try:
+        import tempfile
+        from huggingface_hub import hf_hub_download
+
+        stage_root = Path.home() / ".mra" / "stage"
+        try:
+            stage_root.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            stage_root = MODELS_DIR
+        _RAPIDOCR_EN_DIR.mkdir(parents=True, exist_ok=True)
+
+        for hf_path, local_name in _RAPIDOCR_EN_FILES:
+            dst = _RAPIDOCR_EN_DIR / local_name
+            if dst.is_file():
+                continue
+            with tempfile.TemporaryDirectory(dir=str(stage_root), ignore_cleanup_errors=True) as tmp_dir:
+                downloaded = Path(
+                    hf_hub_download(
+                        repo_id=_RAPIDOCR_EN_REPO,
+                        filename=hf_path,
+                        local_dir=tmp_dir,
+                    )
+                )
+                if dst.exists():
+                    dst.unlink()
+                shutil.move(str(downloaded), str(dst))
+    except Exception as e:
+        print(f"[annotator] RapidOCR 英語モデルの自動取得をスキップ (同梱モデルで続行): {e}")
+
+    if det_p.is_file() and rec_p.is_file():
+        return det_p, rec_p
+    return None, None
+
+
+def _get_rapid_reader():
+    """RapidOCR (ONNX Runtime) リーダーをスレッドセーフに初期化して返す。"""
+    global _rapid_reader
+    if _rapid_reader is None:
+        with _rapidocr_lock:
+            if _rapid_reader is None:
+                from rapidocr_onnxruntime import RapidOCR
+                det_p, rec_p = _ensure_rapidocr_en_models()
+                kwargs: dict = {
+                    "use_cls": False,
+                    "intra_op_num_threads": min(4, os.cpu_count() or 4),
+                    "inter_op_num_threads": 1,
+                }
+                if det_p is not None and rec_p is not None:
+                    kwargs["det_model_path"] = str(det_p)
+                    kwargs["rec_model_path"] = str(rec_p)
+                    model_tag = "en_PP-OCRv3"
+                else:
+                    model_tag = "default"
+                print(f"[annotator] RapidOCR (ONNX, {model_tag}) を初期化中...")
+                _rapid_reader = RapidOCR(**kwargs)
+                print(f"[annotator] RapidOCR (ONNX, {model_tag}) 初期化完了")
+    return _rapid_reader
+
+
 def _get_surya_predictors():
-    """Surya DetectionPredictor + RecognitionPredictor を初期化して返す。"""
+    """Surya DetectionPredictor + RecognitionPredictor をスレッドセーフに初期化して返す。"""
     global _surya_det, _surya_rec
     if _surya_det is None:
-        import torch
-        from surya.detection import DetectionPredictor
-        from surya.recognition import RecognitionPredictor
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        dtype = torch.float16 if device == "cuda" else torch.float32
-        det_dir, rec_dir, source = _resolve_surya_local_dirs()
-        local_mode = bool(det_dir and rec_dir)
-        prev_hf = os.environ.get("HF_HUB_OFFLINE")
-        prev_tr = os.environ.get("TRANSFORMERS_OFFLINE")
-        print(f"[annotator] Surya をロード中 (device={device}, dtype={dtype}, source={source})...")
-        try:
-            if local_mode:
-                os.environ["HF_HUB_OFFLINE"] = "1"
-                os.environ["TRANSFORMERS_OFFLINE"] = "1"
-                t_det = time.perf_counter()
-                det = DetectionPredictor(checkpoint=det_dir, device=device, dtype=dtype)
-                dt_det = time.perf_counter() - t_det
-                t_rec = time.perf_counter()
-                rec = RecognitionPredictor(checkpoint=rec_dir, device=device, dtype=dtype)
-                dt_rec = time.perf_counter() - t_rec
-            else:
-                t_det = time.perf_counter()
-                det = DetectionPredictor(device=device, dtype=dtype)
-                dt_det = time.perf_counter() - t_det
-                t_rec = time.perf_counter()
-                rec = RecognitionPredictor(device=device, dtype=dtype)
-                dt_rec = time.perf_counter() - t_rec
-            _surya_det = det
-            _surya_rec = rec
-        finally:
-            if local_mode:
-                if prev_hf is None:
-                    os.environ.pop("HF_HUB_OFFLINE", None)
-                else:
-                    os.environ["HF_HUB_OFFLINE"] = prev_hf
-                if prev_tr is None:
-                    os.environ.pop("TRANSFORMERS_OFFLINE", None)
-                else:
-                    os.environ["TRANSFORMERS_OFFLINE"] = prev_tr
-        print(f"[annotator] Surya ロード完了 (source={source}, det={dt_det:.2f}s, rec={dt_rec:.2f}s)")
+        with _surya_lock:
+            if _surya_det is None:
+                import torch
+                from surya.detection import DetectionPredictor
+                from surya.recognition import RecognitionPredictor
+                from surya.settings import settings
+
+                # 枠線ノイズ等で 175 トークンまで自己回帰暴走するのを抑止
+                settings.RECOGNITION_MAX_TOKENS = 68
+
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                dtype = torch.float16 if device == "cuda" else torch.float32
+                det_dir, rec_dir, source = _resolve_surya_local_dirs()
+                local_mode = bool(det_dir and rec_dir)
+                prev_hf = os.environ.get("HF_HUB_OFFLINE")
+                prev_tr = os.environ.get("TRANSFORMERS_OFFLINE")
+                print(f"[annotator] Surya をロード中 (device={device}, dtype={dtype}, source={source})...")
+                try:
+                    if local_mode:
+                        os.environ["HF_HUB_OFFLINE"] = "1"
+                        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+                        t_det = time.perf_counter()
+                        det = DetectionPredictor(checkpoint=det_dir, device=device, dtype=dtype)
+                        dt_det = time.perf_counter() - t_det
+                        t_rec = time.perf_counter()
+                        rec = RecognitionPredictor(checkpoint=rec_dir, device=device, dtype=dtype)
+                        dt_rec = time.perf_counter() - t_rec
+                    else:
+                        t_det = time.perf_counter()
+                        det = DetectionPredictor(device=device, dtype=dtype)
+                        dt_det = time.perf_counter() - t_det
+                        t_rec = time.perf_counter()
+                        rec = RecognitionPredictor(device=device, dtype=dtype)
+                        dt_rec = time.perf_counter() - t_rec
+                    _surya_det = det
+                    _surya_rec = rec
+                finally:
+                    if local_mode:
+                        if prev_hf is None:
+                            os.environ.pop("HF_HUB_OFFLINE", None)
+                        else:
+                            os.environ["HF_HUB_OFFLINE"] = prev_hf
+                        if prev_tr is None:
+                            os.environ.pop("TRANSFORMERS_OFFLINE", None)
+                        else:
+                            os.environ["TRANSFORMERS_OFFLINE"] = prev_tr
+                print(f"[annotator] Surya ロード完了 (source={source}, det={dt_det:.2f}s, rec={dt_rec:.2f}s)")
     return _surya_det, _surya_rec
 
 
@@ -597,9 +710,9 @@ def _erase_light_border_lines(rgb: Image.Image) -> Image.Image:
     return Image.fromarray(out) if erased_any else rgb
 
 
-def _prepare_surya_image(img: Image.Image) -> tuple[Image.Image, int]:
+def _prepare_surya_image(img: Image.Image, *, max_upscale_dim: int = 1600) -> tuple[Image.Image, int]:
     """
-    Surya OCR 用に小画像を拡大し、必要なら暗背景袋文字を白背景化し、周囲余白を付与する。
+    OCR 用に小画像を拡大し、必要なら暗背景袋文字を白背景化し、周囲余白を付与する。
     """
     from PIL import Image, ImageOps
 
@@ -616,7 +729,7 @@ def _prepare_surya_image(img: Image.Image) -> tuple[Image.Image, int]:
         scale = 2
     else:
         scale = 1
-    while scale > 1 and max_dim * scale > 1600:
+    while scale > 1 and max_dim * scale > max_upscale_dim:
         scale -= 1
     if scale > 1:
         rgb = rgb.resize((w * scale, h * scale), Image.LANCZOS)
@@ -1024,25 +1137,190 @@ def _rescue_low_conf_surya_lines(prep_img: Image.Image, text_lines) -> list:
     return text_lines
 
 
+def _split_glued_english_tokens(text: str) -> str:
+    """辞書・単語頻度 DP により、スペース抜けの英単語連結だけを自然分割する。"""
+    if not text or not any("A" <= c <= "z" for c in text):
+        return text
+
+    from dictionary import get_dict, _en_freq
+
+    db = get_dict()
+
+    def _split_token(orig: str) -> str:
+        low = orig.lower()
+        n = len(low)
+        if n < 6 or n > 36:
+            return orig
+        if _en_freq(low) >= 1.8 or _is_known_dict_word(low, db):
+            return orig
+
+        dp: list[tuple[float, list[tuple[int, int]]] | None] = [None] * (n + 1)
+        dp[0] = (0.0, [])
+        for i in range(n):
+            cur = dp[i]
+            if cur is None:
+                continue
+            base_score, base_parts = cur
+            for j in range(i + 1, min(n, i + 20) + 1):
+                sub = low[i:j]
+                slen = j - i
+                if slen == 1:
+                    if sub not in ("a", "i"):
+                        continue
+                    freq = _en_freq(sub) - 1.5
+                elif slen == 2:
+                    freq = _en_freq(sub)
+                    if freq < 4.2:
+                        continue
+                else:
+                    freq = _en_freq(sub)
+                    if freq < 3.1:
+                        if not _is_known_dict_word(sub, db):
+                            continue
+                        freq = max(freq, 2.8)
+                score = base_score + freq + min(slen, 10) * 0.6 - 7.5
+                nxt = dp[j]
+                if nxt is None or score > nxt[0]:
+                    dp[j] = (score, base_parts + [(i, j)])
+
+        best = dp[n]
+        if best is None or len(best[1]) < 2:
+            return orig
+        parts = [orig[s:e] for s, e in best[1]]
+        if orig.isupper():
+            return " ".join(p.upper() for p in parts)
+        return " ".join(parts)
+
+    def _sub(m: re.Match) -> str:
+        start = m.start()
+        if start > 0 and text[start - 1] in ("'", "’"):
+            return m.group(0)
+        return _split_token(m.group(0))
+
+    return re.sub(r"[A-Za-z]+", _sub, text)
+
+
+def _ocr_rapidocr(img: Image.Image) -> str:
+    """RapidOCR (ONNX Runtime CPU) で高速に行検出・認識し、行順で結合して返す。"""
+    import numpy as np
+    from PIL import ImageOps
+
+    reader = _get_rapid_reader()
+    prep_img, _ = _prepare_surya_image(img, max_upscale_dim=960)
+    gray = np.array(prep_img.convert("L"))
+    if _is_dark_border_gray(gray):
+        prep_img = ImageOps.invert(prep_img)
+    bgr = np.asarray(prep_img)[:, :, ::-1]
+    with _rapidocr_lock:
+        result, _ = reader(bgr)
+    if not result:
+        return ""
+
+    items: list[dict] = []
+    for entry in result:
+        if not entry or len(entry) < 3:
+            continue
+        box, raw_txt, raw_score = entry[0], entry[1], entry[2]
+        txt = str(raw_txt or "").strip()
+        if not txt:
+            continue
+        try:
+            score = float(raw_score or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score < 0.42:
+            continue
+        compact = re.sub(r"\s+", "", txt)
+        if not compact:
+            continue
+        if _STROKE_ONLY_RE.match(compact) and "..." not in compact and "…" not in compact:
+            continue
+        if not any((c.isascii() and c.isalnum()) or c in ("?", "!", "…") for c in compact):
+            continue
+        try:
+            xs = [float(p[0]) for p in box]
+            ys = [float(p[1]) for p in box]
+        except Exception:
+            continue
+        bx1, bx2 = min(xs), max(xs)
+        by1, by2 = min(ys), max(ys)
+        bw, bh = max(0.0, bx2 - bx1), max(0.0, by2 - by1)
+        if _is_surya_hallucination_text(txt, bw, bh):
+            continue
+        items.append({
+            "text": txt,
+            "x1": bx1,
+            "cy": (by1 + by2) * 0.5,
+            "bh": max(8.0, bh),
+        })
+
+    if not items:
+        return ""
+
+    items.sort(key=lambda it: (it["cy"], it["x1"]))
+    rows: list[list[dict]] = []
+    for it in items:
+        placed = False
+        for row in rows:
+            avg_cy = sum(r["cy"] for r in row) / len(row)
+            avg_bh = sum(r["bh"] for r in row) / len(row)
+            if abs(it["cy"] - avg_cy) <= max(it["bh"], avg_bh) * 0.55:
+                row.append(it)
+                placed = True
+                break
+        if not placed:
+            rows.append([it])
+
+    rows.sort(key=lambda row: sum(r["cy"] for r in row) / len(row))
+    lines: list[str] = []
+    for row in rows:
+        row.sort(key=lambda r: r["x1"])
+        lines.append(" ".join(r["text"] for r in row))
+    return _split_glued_english_tokens(" ".join(lines))
+
+
 def _ocr_surya(img: Image.Image) -> str:
-    """Surya OCR: 検出+行分割補正+認識+低信頼行の局所救済を一気通貫で実行する。"""
+    """Surya OCR: 検出+行分割補正+認識+低信頼行の局所救済をスレッド安全に実行する。"""
     import contextlib
-    det_predictor, rec_predictor = _get_surya_predictors()
+
     prep_img, pad = _prepare_surya_image(img)
-    # surya は tqdm の進捗バーを stderr に出す(ダウンロードと紛らわしい)。
-    # 推論中だけ stderr を抑制する。例外は捕捉側に伝播するので実エラーは消えない。
-    with open(os.devnull, "w") as devnull, contextlib.redirect_stderr(devnull):
-        det_results = det_predictor([prep_img])
-        if not det_results or not getattr(det_results[0], "bboxes", None):
-            return ""
-        polys = _split_merged_surya_polygons(prep_img, det_results[0].bboxes)
-        if not polys:
-            return ""
-        results = rec_predictor(
-            [prep_img],
-            [["en"]],
-            polygons=[polys],
-        )
+    with _surya_lock:
+        det_predictor, rec_predictor = _get_surya_predictors()
+        orig_det_size = None
+        proc = getattr(det_predictor, "processor", None)
+        if not has_cuda_gpu() and proc is not None and isinstance(getattr(proc, "size", None), dict):
+            orig_det_size = dict(proc.size)
+            max_dim = max(prep_img.size)
+            target_dim = 512 if max_dim <= 560 else (768 if max_dim <= 900 else 1024)
+            proc.size = {"width": target_dim, "height": target_dim}
+        try:
+            # surya は tqdm の進捗バーを stderr に出す(ダウンロードと紛らわしい)。
+            # 推論中だけ stderr を抑制する。例外は捕捉側に伝播するので実エラーは消えない。
+            with open(os.devnull, "w") as devnull, contextlib.redirect_stderr(devnull):
+                det_results = det_predictor([prep_img])
+                if not det_results or not getattr(det_results[0], "bboxes", None):
+                    return ""
+                polys = _split_merged_surya_polygons(prep_img, det_results[0].bboxes)
+                filtered_polys = []
+                for poly in polys:
+                    xs = [p[0] for p in poly]
+                    ys = [p[1] for p in poly]
+                    pw = max(xs) - min(xs)
+                    ph = max(ys) - min(ys)
+                    if pw < 14 and ph >= 28 and (pw / max(1.0, ph)) < 0.35:
+                        continue
+                    filtered_polys.append(poly)
+                polys = filtered_polys
+                if not polys:
+                    return ""
+                results = rec_predictor(
+                    [prep_img],
+                    [["en"]],
+                    polygons=[polys],
+                )
+        finally:
+            if orig_det_size is not None and proc is not None:
+                proc.size = orig_det_size
     if not results:
         return ""
     rescued = _rescue_low_conf_surya_lines(prep_img, results[0].text_lines)
@@ -1313,12 +1591,15 @@ def repair_ocr_text(text: str) -> tuple[str, list[dict[str, str]]]:
     return out, repairs
 
 
-def ocr(img: Image.Image) -> str:
+def ocr(img: Image.Image, engine: str | None = None) -> str:
     """
     吹き出し画像からテキストを抽出する。
-    OCR_ENGINE 変数でエンジンを切り替え可。
+    engine 指定時または OCR_ENGINE=='surya' 時は設定 (auto/rapidocr/surya) に従う。
     """
-    if OCR_ENGINE == "surya":
+    if engine is not None or OCR_ENGINE in ("surya", "rapidocr", "auto"):
+        eff = get_effective_ocr_engine(engine if engine is not None else None)
+        if eff == "rapidocr":
+            return _ocr_rapidocr(img)
         return _ocr_surya(img)
     img = _preprocess_for_ocr(img)
     if OCR_ENGINE == "paddle":
@@ -1818,8 +2099,14 @@ def preload(on_progress=None) -> None:
         "tesseract": ("Tesseract", _check_tesseract),
         "trocr":     ("TrOCR",     _get_trocr_models),
         "surya":     ("Surya",     _get_surya_predictors),
+        "rapidocr":  ("RapidOCR",  _get_rapid_reader),
     }
-    ocr_name, ocr_fn = _ocr_inits.get(OCR_ENGINE, ("EasyOCR", _get_ocr_reader))
+    target_engine = (
+        get_effective_ocr_engine()
+        if OCR_ENGINE in ("surya", "rapidocr", "auto")
+        else OCR_ENGINE
+    )
+    ocr_name, ocr_fn = _ocr_inits.get(target_engine, ("RapidOCR", _get_rapid_reader))
 
     def _warmup_dict():
         from dictionary import get_dict, _ja_freq
@@ -1863,6 +2150,6 @@ def preload(on_progress=None) -> None:
 
     timing_summary = ", ".join(timings)
     if not failed:
-        print(f"[annotator] Phase 2 プリロード完了 (OCRエンジン: {OCR_ENGINE}; {timing_summary})")
+        print(f"[annotator] Phase 2 プリロード完了 (OCRエンジン: {target_engine}; {timing_summary})")
     else:
         print(f"[annotator] Phase 2 プリロード完了 (制限あり — 失敗: {', '.join(failed)}; {timing_summary})")

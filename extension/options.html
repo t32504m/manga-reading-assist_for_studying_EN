@@ -544,6 +544,15 @@
         </select>
       </div>
     </div>
+    <div class="field">
+      <label for="ocr_engine">OCR エンジン</label>
+      <select id="ocr_engine">
+        <option value="auto">自動 (GPU=Surya / CPU=高速ONNX)</option>
+        <option value="rapidocr">高速 ONNX (RapidOCR・CPU向け)</option>
+        <option value="surya">高精度 Surya (GPU推奨・先読み対応)</option>
+      </select>
+      <div class="hint">※「自動」は NVIDIA GPU 検出時に Surya OCR、非搭載の CPU 環境では高速な RapidOCR (ONNX) を自動選択します。</div>
+    </div>
     <label class="check-label">
       <input id="show_basic_grammar" type="checkbox">
       基礎文法 (進行形・受動態・if 等) も表示する
@@ -553,8 +562,8 @@
       ページめくり時に古い枠を自動消去する
     </label>
     <label class="check-label" style="margin-left:20px;font-size:12px;color:var(--text-muted)">
-      <input id="auto_reanalyze" type="checkbox">
-      自動消去後 0.6 秒で自動再解析する (任意)
+      <input id="auto_reanalyze" type="checkbox" checked>
+      自動消去後 0.6 秒で自動再解析する
     </label>
 
     <div class="field" style="margin-top:14px">

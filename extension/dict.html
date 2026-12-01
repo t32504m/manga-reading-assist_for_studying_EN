@@ -253,6 +253,30 @@
     font-weight: 600;
   }
 
+  /* 動詞の活用形 (見出し行にインライン表示・縦幅を増やさない) */
+  .verb-forms-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    line-height: 1.4;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--panel-sub);
+    border: 1px solid var(--border);
+    color: #cfd9e8;
+  }
+  .vf-lbl { font-size: 10px; color: var(--muted); font-weight: 600; }
+  .vf-sep { color: var(--dim); }
+  .vf-word {
+    color: #e8eaed;
+    cursor: pointer;
+    border-radius: 3px;
+    padding: 0 2px;
+  }
+  .vf-word:hover { color: var(--yellow); background: rgba(255, 255, 255, 0.06); }
+
   /* 意味セクション */
   .pos-group { margin-bottom: 10px; }
   .pos-group:last-child { margin-bottom: 0; }

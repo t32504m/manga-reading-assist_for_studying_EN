@@ -19,6 +19,7 @@ ultralytics>=8.3
 spacy>=3.7
 wordfreq>=3.1
 
-# OCR エンジン (Surya 0.10.0 + 互換 transformers 4.44.2 固定)
+# OCR エンジン (Surya 0.10.0 + 互換 transformers 4.44.2 固定 + CPU向け高速 RapidOCR ONNX)
 surya-ocr==0.10.0
 transformers==4.44.2
+rapidocr_onnxruntime==1.4.4
